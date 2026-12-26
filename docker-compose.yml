@@ -1,0 +1,29 @@
+services:
+  anythingllm:
+    image: mintplexlabs/anythingllm:${ANYTHINGLLM_IMAGE_TAG:-1.21.0}
+    container_name: anythingllm-rag-lab
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    ports:
+      # Loopback-only: bind strictly to localhost during local learning
+      - "127.0.0.1:3001:3001"
+    environment:
+      STORAGE_DIR: /app/server/storage
+      UID: ${UID:-1000}
+      GID: ${GID:-1000}
+      # Optional: disable anonymous telemetry
+      DISABLE_TELEMETRY: "true"
+    volumes:
+      - ./storage:/app/server/storage
+    extra_hosts:
+      # Lets AnythingLLM inside Docker reach local Ollama on macOS/Linux via http://host.docker.internal:11434
+      - "host.docker.internal:host-gateway"
+    # Least privilege: SYS_ADMIN is intentionally omitted. Uncomment only if you need Chromium web-scraping.
+    # cap_add:
+    #   - SYS_ADMIN
+    healthcheck:
+      test: ["CMD-SHELL", "/bin/bash /usr/local/bin/docker-healthcheck.sh || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
