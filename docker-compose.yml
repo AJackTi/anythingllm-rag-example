@@ -3,14 +3,14 @@ services:
     image: mintplexlabs/anythingllm:${ANYTHINGLLM_IMAGE_TAG:-1.21.0}
     container_name: anythingllm-rag-lab
     restart: unless-stopped
-    user: "${UID:-1000}:${GID:-1000}"
+    # Must match the image's built-in user: its /app files belong to 1000:1000.
+    # On Linux, `make up` gives ./storage this owner.
+    user: "1000:1000"
     ports:
       # Loopback-only: bind strictly to localhost during local learning
       - "127.0.0.1:3001:3001"
     environment:
       STORAGE_DIR: /app/server/storage
-      UID: ${UID:-1000}
-      GID: ${GID:-1000}
       # Optional: disable anonymous telemetry
       DISABLE_TELEMETRY: "true"
     volumes:

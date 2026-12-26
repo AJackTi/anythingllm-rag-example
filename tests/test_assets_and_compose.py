@@ -31,6 +31,9 @@ def test_docker_compose_is_single_container_pinned_loopback_and_least_privilege(
     else:
         assert env.get("STORAGE_DIR") == "/app/server/storage"
 
+    # The image's files belong to 1000:1000, so the user must not vary with the host
+    assert svc.get("user") == "1000:1000"
+
     # Least privilege: SYS_ADMIN must NOT be enabled by default
     assert "cap_add" not in svc
     assert "healthcheck" in svc

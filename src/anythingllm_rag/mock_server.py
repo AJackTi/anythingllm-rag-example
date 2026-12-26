@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 _TOKEN_RE = re.compile(r"[\w]+(?:[.-][\w]+)*", re.UNICODE)
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _MAX_REQUEST_BYTES = 15 * 1024 * 1024
+_REFUSAL = "There is no relevant information in this workspace to answer your query."
 _STOPWORDS = frozenset(
     {
         "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
@@ -75,9 +76,9 @@ class _MockAnythingLLMState:
         self.uploaded_docs: dict[str, dict[str, Any]] = {}
         self.workspace_chunks: dict[str, list[dict[str, Any]]] = {self.default_slug: []}
         self.pinned_docs: dict[str, set[str]] = {self.default_slug: set()}
-        self.chats: dict[str, dict[str, list[dict[str, Any]]]] = {self.default_slug: {}}
+        self.chats: dict[str, dict[str | None, list[dict[str, Any]]]] = {self.default_slug: {}}
         self.threads: dict[str, dict[str, dict[str, Any]]] = {self.default_slug: {}}
-        self.thread_chats: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self.thread_chats: dict[tuple[str, str], dict[str | None, list[dict[str, Any]]]] = {}
 
     @staticmethod
     def _copy_ws(ws: dict[str, Any]) -> dict[str, Any]:
@@ -88,6 +89,8 @@ class _MockAnythingLLMState:
     def create_workspace(self, name: str, chat_mode: str, sim: float | None, top_n: int | None) -> dict[str, Any]:
         with self.lock:
             slug = _slugify(name)
+            if slug in self.workspaces:
+                slug = f"{slug}-{uuid.uuid4().int % 90_000_000 + 10_000_000}"
             ws = {
                 "id": self.next_ws_id,
                 "name": name,
@@ -105,13 +108,16 @@ class _MockAnythingLLMState:
             self.threads.setdefault(slug, {})
             return self._copy_ws(ws)
 
-    def upload(self, filename: str, raw: bytes, add_to_workspaces: list[str]) -> dict[str, Any]:
+    def upload(
+        self, filename: str, raw: bytes, add_to_workspaces: list[str], metadata: dict[str, Any]
+    ) -> dict[str, Any]:
         text = raw.decode("utf-8", errors="replace").strip()
         location = f"custom-documents/{filename}-{uuid.uuid4().hex[:8]}.json"
         doc = {
             "location": location,
             "title": filename,
             "text": text,
+            "docSource": str(metadata.get("docSource") or "a text file uploaded by the user."),
             "wordCount": len(text.split()),
             "token_count_estimate": int(len(text.split()) * 1.3),
         }
@@ -144,7 +150,10 @@ class _MockAnythingLLMState:
                 if doc is None:
                     continue
                 if loc not in existing_paths:
-                    ws["documents"].append({"docpath": loc, "filename": doc["title"], "pinned": False})
+                    meta = json.dumps({"title": doc["title"], "docSource": doc["docSource"]})
+                    ws["documents"].append(
+                        {"docpath": loc, "filename": doc["title"], "pinned": False, "metadata": meta}
+                    )
                     existing_paths.add(loc)
                 chunks[:] = [c for c in chunks if c["docpath"] != loc]
                 paras = [p.strip() for p in re.split(r"\n\s*\n", doc["text"]) if p.strip()]
@@ -222,36 +231,60 @@ class _MockAnythingLLMState:
             ws = self.workspaces.get(slug)
             top_n = int((ws or {}).get("topN") or 4)
             threshold = float((ws or {}).get("similarityThreshold") or 0.25)
-        hits = self.vector_search(slug, message, top_n=top_n, score_threshold=threshold)
-
         with self.lock:
-            pinned_paths = sorted(self.pinned_docs.get(slug, set()))
-            pinned_docs = [self.uploaded_docs[p] for p in pinned_paths if p in self.uploaded_docs]
+            pinned_paths = set(self.pinned_docs.get(slug, set()))
+            pinned_docs = [self.uploaded_docs[p] for p in sorted(pinned_paths) if p in self.uploaded_docs]
+            has_embeddings = bool(self.workspace_chunks.get(slug))
+            if thread_slug is not None:
+                sessions = self.thread_chats.setdefault((slug, thread_slug), {})
+            else:
+                sessions = self.chats.setdefault(slug, {})
+            history = list(sessions.get(session_id or None, []))
 
+        # Like the real server: pinned docs are skipped by vector search because
+        # their full text is always added to the prompt, whatever the question is.
+        hits = [
+            h
+            for h in self.vector_search(slug, message, top_n=1000, score_threshold=threshold)
+            if h["metadata"]["docpath"] not in pinned_paths
+        ][:top_n]
         sources: list[dict[str, Any]] = [
-            {"title": h["metadata"].get("title", "unknown"), "chunk": h["text"], "score": h["score"]}
+            {"title": d["title"], "text": d["text"][:1000] + "...continued on in source document..."}
+            for d in pinned_docs
+        ]
+        sources += [
+            {
+                "title": h["metadata"]["title"],
+                "text": h["text"],
+                "score": h["score"],
+                "docpath": h["metadata"]["docpath"],
+            }
             for h in hits
         ]
-        # Pinned docs are always available in context when query touches them or hits exist
-        pinned_hits = [
-            d for d in pinned_docs if len(_tokens(message) & _tokens(d["text"])) > 0
-        ]
-        for pd in pinned_hits:
-            if not any(s["title"] == pd["title"] for s in sources):
-                sources.insert(
-                    0,
-                    {"title": f"{pd['title']} [PINNED]", "chunk": pd["text"][:300], "score": 1.0},
-                )
 
-        if hits or pinned_hits:
-            snippet_source = hits[0]["text"] if hits else pinned_hits[0]["text"]
-            pin_note = f" [PINNED context active: {pinned_hits[0]['title']}]" if pinned_hits else ""
-            reply = f"Grounded answer ({mode} mode){pin_note}: {snippet_source}"
-        elif mode == "query":
-            reply = (
-                "No relevant information was found in this workspace's documents, "
-                "so I cannot answer in strict query mode."
-            )
+        # Empty search slots are backfilled with sources cited earlier in the same
+        # session. They reach the prompt but are not returned as citations.
+        backfill: list[str] = []
+        seen = {h["text"] for h in hits}
+        for entry in reversed(history):
+            for src in entry.get("sources") or []:
+                if len(hits) + len(backfill) >= top_n:
+                    break
+                if "score" not in src or src["docpath"] in pinned_paths or src["text"] in seen:
+                    continue
+                seen.add(src["text"])
+                backfill.append(src["text"])
+
+        pinned_paras = [p.strip() for d in pinned_docs for p in d["text"].split("\n\n") if p.strip()]
+        context = [h["text"] for h in hits] + pinned_paras + backfill
+        refused = mode == "query" and (not has_embeddings or not context)
+        if refused:
+            reply, sources = _REFUSAL, []
+        elif context:
+            pin_note = f" [PINNED context active: {pinned_docs[0]['title']}]" if pinned_docs else ""
+            # Stand-in for the LLM: quote the context passage closest to the question.
+            best = max(context, key=lambda text: len(_tokens(message) & _tokens(text)))
+            reply = f"Grounded answer ({mode} mode){pin_note}: {best}"
         else:
             reply = (
                 "No workspace documents matched this query; answering from general LLM knowledge "
@@ -259,16 +292,14 @@ class _MockAnythingLLMState:
             )
 
         chat_id = f"chat-{uuid.uuid4().hex[:8]}"
-        entry_user = {"role": "user", "content": message}
-        entry_bot = {"role": "assistant", "content": reply, "sources": sources}
-        with self.lock:
-            if thread_slug is not None:
-                hist = self.thread_chats.setdefault((slug, thread_slug), [])
-                hist.extend([entry_user, entry_bot])
-            else:
-                sess = session_id or "default"
-                hist = self.chats.setdefault(slug, {}).setdefault(sess, [])
-                hist.extend([entry_user, entry_bot])
+        if not refused:  # the real server hides refused turns from history
+            with self.lock:
+                sessions.setdefault(session_id or None, []).extend(
+                    [
+                        {"role": "user", "content": message},
+                        {"role": "assistant", "content": reply, "sources": sources},
+                    ]
+                )
         return reply, sources, chat_id
 
 
@@ -365,10 +396,36 @@ class MockAnythingLLMServer:
                 self.wfile.write(f"data: {json.dumps(final, ensure_ascii=False)}\n\n".encode("utf-8"))
                 self.wfile.flush()
 
+            def _authorize(self, path: str) -> bool:
+                """Reject missing API keys, unknown workspaces and unknown threads."""
+                if not path.startswith("/api/v1/"):
+                    return True
+                scheme, _, key = self.headers.get("Authorization", "").partition(" ")
+                if scheme != "Bearer" or not key.strip():
+                    self._send_json(403, {"error": "No valid api key found."})
+                    return False
+                match = re.match(r"/api/v1/workspace/([^/]+)(?:/thread/([^/]+))?", path)
+                if match is None or path == "/api/v1/workspace/new":
+                    return True
+                slug = unquote(match.group(1))
+                tslug = unquote(match.group(2)) if match.group(2) else None
+                with state.lock:
+                    ws_exists = slug in state.workspaces
+                    thread_exists = tslug in state.threads.get(slug, {})
+                if not ws_exists:
+                    self._send_json(404, {"error": "Workspace does not exist."})
+                    return False
+                if tslug is not None and not path.endswith("/thread/new") and not thread_exists:
+                    self._send_json(404, {"error": "Workspace thread does not exist."})
+                    return False
+                return True
+
             def do_GET(self) -> None:
                 parsed = urlparse(self.path)
                 path = parsed.path
                 qs = parse_qs(parsed.query)
+                if not self._authorize(path):
+                    return
 
                 if path == "/api/ping":
                     self._send_json(200, {"online": True})
@@ -386,7 +443,7 @@ class MockAnythingLLMServer:
                 if m_thread_chats:
                     slug, tslug = unquote(m_thread_chats.group(1)), unquote(m_thread_chats.group(2))
                     with state.lock:
-                        hist = list(state.thread_chats.get((slug, tslug), []))
+                        hist = list(state.thread_chats.get((slug, tslug), {}).get(None, []))
                     self._send_json(200, {"history": hist})
                     return
 
@@ -395,11 +452,8 @@ class MockAnythingLLMServer:
                     slug = unquote(m_chats.group(1))
                     sess = qs.get("apiSessionId", [None])[0]
                     with state.lock:
-                        sess_map = state.chats.get(slug, {})
-                        if sess is None:
-                            hist = [m for entries in sess_map.values() for m in entries]
-                        else:
-                            hist = list(sess_map.get(sess, []))
+                        # Without apiSessionId, chats that belong to a session are left out.
+                        hist = list(state.chats.get(slug, {}).get(sess, []))
                     self._send_json(200, {"history": hist})
                     return
 
@@ -419,6 +473,8 @@ class MockAnythingLLMServer:
 
             def do_DELETE(self) -> None:
                 path = urlparse(self.path).path
+                if not self._authorize(path):
+                    return
                 m_thr = re.fullmatch(r"/api/v1/workspace/([^/]+)/thread/([^/]+)", path)
                 if m_thr:
                     slug, tslug = unquote(m_thr.group(1)), unquote(m_thr.group(2))
@@ -438,6 +494,8 @@ class MockAnythingLLMServer:
                 path = urlparse(self.path).path
                 body = self._read_body()
                 if body is None:
+                    return
+                if not self._authorize(path):
                     return
 
                 if path == "/api/v1/workspace/new":
@@ -464,7 +522,13 @@ class MockAnythingLLMServer:
                         self._send_json(400, {"success": False, "error": "No file uploaded", "documents": []})
                         return
                     ws_slugs = [s.strip() for s in fields.get("addToWorkspaces", "").split(",") if s.strip()]
-                    docs = [state.upload(fname, content, ws_slugs) for fname, content in files]
+                    try:
+                        metadata = json.loads(fields.get("metadata") or "{}")
+                    except ValueError:
+                        metadata = {}
+                    if not isinstance(metadata, dict):
+                        metadata = {}
+                    docs = [state.upload(fname, content, ws_slugs, metadata) for fname, content in files]
                     self._send_json(200, {"success": True, "error": None, "documents": docs})
                     return
 
@@ -525,7 +589,7 @@ class MockAnythingLLMServer:
                         return
                     slug = unquote(m_thr_new.group(1))
                     name = str(data.get("name") or "New Thread").strip()
-                    tslug = _slugify(name)
+                    tslug = str(uuid.uuid4())
                     with state.lock:
                         tid = state.next_thread_id
                         state.next_thread_id += 1
@@ -544,7 +608,9 @@ class MockAnythingLLMServer:
                     stream = m_thr_chat.group(3) == "stream-chat"
                     msg = str(data.get("message") or "").strip()
                     mode = str(data.get("mode") or "query")
-                    reply, sources, cid = state.answer(slug, msg, mode, thread_slug=tslug)
+                    reply, sources, cid = state.answer(
+                        slug, msg, mode, session_id=data.get("sessionId"), thread_slug=tslug
+                    )
                     if stream:
                         self._stream_answer(reply, sources, cid)
                     else:

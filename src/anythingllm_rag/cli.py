@@ -47,7 +47,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_up.add_argument("--docs-dir", type=Path, default=None)
     p_up.add_argument("--file", type=Path, action="append", default=None)
     p_up.add_argument("--slug", type=str, default=None)
-    p_up.add_argument("--embed", action="store_true", help="Attach & embed uploaded documents into --slug immediately.")
+    p_up.add_argument("--embed", action="store_true", help="Embed into --slug, skipping unchanged files and replacing changed ones.")
 
     p_emb = sub.add_parser("embed", help="Add or delete document locations in a workspace vector store.")
     p_emb.add_argument("--slug", type=str, default=None)
@@ -139,8 +139,11 @@ def _run_demo_offline(docs_dir: Path, max_upload_bytes: int) -> int:
             for src in res.sources[:3]:
                 print(f"      Source: {src.title} -> {_preview(src.chunk, 80)}")
 
-            refusal = client.chat(slug, "Who won the 1998 FIFA World Cup?", mode="query", session_id="demo-s1")
-            print(f"[7/8] Out-of-Scope Strict Query Refusal -> {refusal.text}")
+            # Pinned docs and sources from earlier chats in a session both count as context,
+            # so strict refusal needs the doc unpinned and a session with no history.
+            client.update_pin(slug, safety_loc, pinned=False)
+            refusal = client.chat(slug, "Who won the 1998 FIFA World Cup?", mode="query", session_id="demo-s2")
+            print(f"[7/8] Out-of-Scope Strict Query Refusal (unpinned, new session) -> {refusal.text}")
 
             thread = client.create_thread(slug, name="OTA Rollback Thread")
             t_res = client.chat(slug, "How do I fix BOOT-204?", mode="query", thread_slug=thread.slug)
@@ -194,10 +197,12 @@ def main(argv: list[str] | None = None) -> int:
                     paths = [resolve_safe_file(p, docs_dir, max_bytes=settings.max_upload_bytes) for p in args.file]
                 else:
                     paths = collect_safe_files(docs_dir, max_bytes=settings.max_upload_bytes)
-                target_slugs: list[str] | None = None
                 if args.embed:
-                    target_slugs = [_require_slug(args.slug, settings.workspace_slug)]
-                docs = client.upload_files(paths, base_dir=docs_dir, add_to_workspaces=target_slugs)
+                    slug = _require_slug(args.slug, settings.workspace_slug)
+                    for s in client.sync_files(slug, paths, base_dir=docs_dir):
+                        print(f"- {s.title} -> {s.location} ({s.status})")
+                    return 0
+                docs = client.upload_files(paths, base_dir=docs_dir)
                 for d in docs:
                     print(f"- {d.title} -> {d.location} (words={d.word_count})")
                 return 0
