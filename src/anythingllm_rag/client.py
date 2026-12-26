@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from anythingllm_rag.files import mime_type_for, resolve_safe_file
 
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
 _VALID_CHAT_MODES = frozenset({"query", "chat"})
+_SYNC_MARKER = "anythingllm-rag-example"
 
 
 class AnythingLLMAPIError(RuntimeError):
@@ -52,6 +54,15 @@ class UploadedDocument:
     title: str
     word_count: int = 0
     token_count_estimate: int = 0
+
+
+@dataclass(frozen=True)
+class SyncedDocument:
+    """Outcome of syncing one local file: `added`, `updated` or `unchanged`."""
+
+    location: str
+    title: str
+    status: str
 
 
 @dataclass(frozen=True)
@@ -97,6 +108,15 @@ def _enc(segment: str, label: str = "resource slug") -> str:
     if not cleaned:
         raise ValueError(f"Required AnythingLLM {label} must not be empty.")
     return quote(cleaned, safe="")
+
+
+def _doc_source(document: dict[str, Any]) -> str:
+    """Return `docSource` from a workspace document, whose `metadata` is a JSON string."""
+    try:
+        metadata = json.loads(document.get("metadata") or "{}")
+    except (TypeError, ValueError):
+        return ""
+    return str(metadata.get("docSource") or "") if isinstance(metadata, dict) else ""
 
 
 def _parse_sources(raw: Any) -> list[ChatSource]:
@@ -365,12 +385,83 @@ class AnythingLLMClient:
         adds: list[str] | None = None,
         deletes: list[str] | None = None,
     ) -> WorkspaceSummary:
-        """POST /api/v1/workspace/{slug}/update-embeddings — embed or remove docs in LanceDB."""
+        """POST /api/v1/workspace/{slug}/update-embeddings — embed or remove docs in LanceDB.
+
+        AnythingLLM answers 200 even when a document fails to embed, so the returned
+        document list is checked and an error is raised for anything not applied.
+        """
+        if not adds and not deletes:
+            raise ValueError("Provide at least one document location to add or delete.")
         endpoint = f"/api/v1/workspace/{_enc(slug, 'workspace slug')}/update-embeddings"
         body = {"adds": list(adds or []), "deletes": list(deletes or [])}
         data = self._request_json("POST", endpoint, json=body)
         ws = data.get("workspace") if isinstance(data, dict) else None
-        return self._parse_workspace(ws if isinstance(ws, dict) else {"slug": slug})
+        if not isinstance(ws, dict):
+            raise AnythingLLMAPIError(200, endpoint, "Response did not include the workspace.")
+        summary = self._parse_workspace(ws)
+        present = {d.get("docpath") for d in summary.documents if isinstance(d, dict)}
+        problems = []
+        missing = [loc for loc in body["adds"] if loc not in present]
+        if missing:
+            problems.append(f"not embedded: {', '.join(missing)}")
+        # A path that is both deleted and added is a re-embed, so it should be present.
+        leftover = [loc for loc in body["deletes"] if loc in present and loc not in body["adds"]]
+        if leftover:
+            problems.append(f"not removed: {', '.join(leftover)}")
+        if problems:
+            raise AnythingLLMAPIError(
+                200, endpoint, f"Documents {'; '.join(problems)}. Check the AnythingLLM server logs."
+            )
+        return summary
+
+    def sync_files(
+        self,
+        slug: str,
+        file_paths: list[Path],
+        *,
+        base_dir: Path | None = None,
+    ) -> list[SyncedDocument]:
+        """Upload and embed files into a workspace without duplicating earlier syncs.
+
+        Each upload records its relative path and content hash in `docSource`. Files
+        already embedded with the same hash are skipped, and changed files replace the
+        previous version (keeping its pin). Documents added any other way are not touched.
+        """
+        if not file_paths:
+            raise ValueError("file_paths must contain at least one file.")
+        base = (base_dir if base_dir is not None else self.settings.docs_dir).resolve()
+        existing = [d for d in self.get_workspace(slug).documents if isinstance(d, dict)]
+        safe_paths = dict.fromkeys(
+            resolve_safe_file(p, base, max_bytes=self.settings.max_upload_bytes)
+            for p in file_paths
+        )
+
+        synced: list[SyncedDocument] = []
+        for path in safe_paths:
+            prefix = f"{_SYNC_MARKER}:{path.relative_to(base).as_posix()}#sha256="
+            marker = prefix + hashlib.sha256(path.read_bytes()).hexdigest()
+            previous = [d for d in existing if _doc_source(d).startswith(prefix)]
+            current = next((d for d in previous if _doc_source(d) == marker), None)
+            if current is not None:
+                synced.append(SyncedDocument(str(current.get("docpath")), path.name, "unchanged"))
+                continue
+
+            # Embed and pin the new version before removing the old one, so a failure
+            # part-way never leaves the workspace without the document.
+            uploaded = self.upload_files(
+                [path],
+                base_dir=base,
+                add_to_workspaces=[slug],
+                metadata={"docSource": marker},
+            )
+            if any(d.get("pinned") for d in previous):
+                for doc in uploaded:
+                    self.update_pin(slug, doc.location, pinned=True)
+            if previous:
+                self.update_embeddings(slug, deletes=[str(d.get("docpath")) for d in previous])
+            status = "updated" if previous else "added"
+            synced.extend(SyncedDocument(u.location, u.title, status) for u in uploaded)
+        return synced
 
     def update_pin(self, slug: str, doc_path: str, *, pinned: bool) -> str:
         """POST /api/v1/workspace/{slug}/update-pin — pin/unpin a full doc into prompt context."""

@@ -49,6 +49,8 @@ make demo-offline
 cp .env.example .env
 make up
 ```
+On Linux, `make up` changes the owner of `./storage` to UID 1000, the user the image runs as, so you may need `sudo` to edit or delete it.
+
 Open **http://127.0.0.1:3001** in your browser and complete onboarding:
 * **Free local Ollama on macOS:** select **Ollama** (`http://host.docker.internal:11434`, chat model `qwen2.5:3b`, embedding model `nomic-embed-text`).
 * **OpenAI / Gemini / Groq:** select your cloud provider and enter your key in the AnythingLLM UI.
@@ -63,6 +65,7 @@ make auth
 .venv/bin/python -m anythingllm_rag create-workspace --name "Aurora Robotics KB" --mode query --similarity-threshold 0.25 --top-n 4
 
 # Lab 2: Upload & embed all 4 Aurora Robotics docs into LanceDB
+# (safe to re-run: unchanged files are skipped and changed files replace the old version)
 .venv/bin/python -m anythingllm_rag upload --slug aurora-robotics-kb --embed
 
 # Lab 3: Pin safety_protocol.md (replace <doc_path> from Lab 2 output)
@@ -74,9 +77,12 @@ make auth
 # Lab 5: Compare strict `query` mode (SSE streaming), unpin to test out-of-scope refusal, & Threads
 # Note: in AnythingLLM v1.21.0, pinned docs are always injected into prompt context (bypassing the empty-context refusal gate),
 # so unpin safety_protocol.md before testing strict out-of-scope refusal.
+# Sources cited earlier in a session are also reused as context, so ask that question in a new --session-id.
+# Refusal also needs every chunk to score below the workspace's similarityThreshold. If the LLM still answers, check the
+# scores with `search "Who won the 1998 World Cup?" --threshold 0` and raise the threshold in the workspace settings.
 .venv/bin/python -m anythingllm_rag ask "What is the max payload and EST-01 response time?" --slug aurora-robotics-kb --mode query --stream
 .venv/bin/python -m anythingllm_rag pin --slug aurora-robotics-kb --doc-path "<doc_path>" --status false
-.venv/bin/python -m anythingllm_rag ask "Who won the 1998 World Cup?" --slug aurora-robotics-kb --mode query
+.venv/bin/python -m anythingllm_rag ask "Who won the 1998 World Cup?" --slug aurora-robotics-kb --mode query --session-id refusal-test
 .venv/bin/python -m anythingllm_rag threads create --slug aurora-robotics-kb --name "OTA Debug"
 ```
 
