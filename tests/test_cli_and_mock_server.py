@@ -178,3 +178,23 @@ def test_mock_rejects_what_the_real_server_rejects(tmp_path):
             assert [h.content for h in client.get_chats("dup")][0::2] == ["default question"]
             session = client.get_chats("dup", api_session_id="s1")
             assert [h.content for h in session][0::2] == ["session question"]
+
+
+def test_history_limit_keeps_newest_turns_in_order(tmp_path):
+    with MockAnythingLLMServer() as srv, _client(srv, tmp_path) as client:
+        for n in range(4):
+            client.chat(srv.default_slug, f"q{n}", mode="automatic")
+        history = client.get_chats(srv.default_slug, limit=2)
+        assert [h.role for h in history] == ["user", "assistant"] * 2
+        assert [h.content for h in history][0::2] == ["q2", "q3"]
+
+
+def test_loopback_ignores_proxy_and_demo_accepts_custom_docs(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("RAG_ENV_FILE", str(tmp_path / ".env.missing"))
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    (tmp_path / "notes.md").write_text("Hello world", encoding="utf-8")
+    assert main(["demo-offline", "--docs-dir", str(tmp_path)]) == 0
+    assert "[8/8]" in capsys.readouterr().out

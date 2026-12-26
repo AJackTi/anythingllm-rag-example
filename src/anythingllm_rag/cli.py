@@ -39,7 +39,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_new = sub.add_parser("create-workspace", help="Create an isolated RAG workspace.")
     p_new.add_argument("--name", type=str, required=True)
-    p_new.add_argument("--mode", choices=["query", "chat"], default="query")
+    p_new.add_argument("--mode", choices=["query", "chat", "automatic"], default="query")
     p_new.add_argument("--similarity-threshold", type=float, default=0.25)
     p_new.add_argument("--top-n", type=int, default=4)
 
@@ -65,10 +65,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--top-n", type=int, default=4)
     p_search.add_argument("--threshold", type=float, default=None)
 
-    p_ask = sub.add_parser("ask", help="Ask a workspace or thread in strict `query` or hybrid `chat` mode.")
+    p_ask = sub.add_parser("ask", help="Ask a workspace or thread in strict `query`, hybrid `chat` or agentic `automatic` mode.")
     p_ask.add_argument("question", type=str)
     p_ask.add_argument("--slug", type=str, default=None)
-    p_ask.add_argument("--mode", choices=["query", "chat"], default="query")
+    p_ask.add_argument("--mode", choices=["query", "chat", "automatic"], default="query")
     p_ask.add_argument("--session-id", type=str, default=None)
     p_ask.add_argument("--thread-slug", type=str, default=None)
     p_ask.add_argument("--stream", action="store_true")
@@ -77,6 +77,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_hist.add_argument("--slug", type=str, default=None)
     p_hist.add_argument("--session-id", type=str, default=None)
     p_hist.add_argument("--thread-slug", type=str, default=None)
+    p_hist.add_argument("--limit", type=int, default=100, help="Most recent turns to show (ignored for threads).")
 
     p_thr = sub.add_parser("threads", help="Create or delete isolated conversation threads.")
     thr_sub = p_thr.add_subparsers(dest="thread_action", required=True)
@@ -117,7 +118,9 @@ def _run_demo_offline(docs_dir: Path, max_upload_bytes: int) -> int:
             client.update_embeddings(slug, adds=locations)
             print(f"[3/8] Uploaded & Embedded {len(uploaded)} doc(s) -> {[u.title for u in uploaded]}")
 
-            safety_loc = next(u.location for u in uploaded if "safety_protocol.md" in u.title)
+            safety_loc = next(
+                (u.location for u in uploaded if "safety_protocol.md" in u.title), locations[0]
+            )
             pin_msg = client.update_pin(slug, safety_loc, pinned=True)
             print(f"[4/8] Document Pinning -> {safety_loc} ({pin_msg})")
 
@@ -258,7 +261,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "history":
                 slug = _require_slug(args.slug, settings.workspace_slug)
                 entries = client.get_chats(
-                    slug, api_session_id=args.session_id, thread_slug=args.thread_slug
+                    slug,
+                    api_session_id=args.session_id,
+                    thread_slug=args.thread_slug,
+                    limit=args.limit,
                 )
                 for e in entries:
                     print(f"- [{e.role}] {_preview(e.content, 160)}")
@@ -275,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"Deleted thread: {args.thread_slug}")
                     return 0
 
-    except (ConfigError, UnsafePathError, AnythingLLMAPIError, FileNotFoundError, ValueError) as exc:
+    except (ConfigError, UnsafePathError, AnythingLLMAPIError, OSError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

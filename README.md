@@ -23,7 +23,7 @@ data/docs/*.md (Aurora Robotics Engineering & Safety KB)
 ## 1. Five Core AnythingLLM RAG Concepts You Will Master
 
 1. **Workspace-Scoped Isolation (Embedded LanceDB):** Each workspace (`slug`) gets its own LanceDB vector namespace, `similarityThreshold`, `topN`, system prompt, and chat history inside one self-contained `./storage` folder.
-2. **`query` Mode vs `chat` Mode:** Compare strict grounded RAG (`mode="query"` refuses when no chunks pass `similarityThreshold`) against conversational blending (`mode="chat"`).
+2. **`query` Mode vs `chat` Mode:** Compare strict grounded RAG (`mode="query"` refuses when no chunks pass `similarityThreshold`) against conversational blending (`mode="chat"`). AnythingLLM's own default, `mode="automatic"`, is also accepted: it runs an agent with tools when the model supports tool calling, and otherwise behaves like `chat`.
 3. **Document Pinning (`update-pin`):** Pin short, mission-critical policy files (like `safety_protocol.md`) directly into every prompt so safety thresholds (`EST-01`, `12 kg` payload) are never lost to chunking or top-K cutoffs.
 4. **Two-Stage Library → Workspace Embeddings:** Upload once to the shared library (`/api/v1/document/upload`), then selectively attach or remove documents across workspaces (`/update-embeddings`).
 5. **Raw Vector Search & Isolated Threads:** Debug similarity `score` / `distance` directly via `/vector-search` without paying LLM latency, and separate engineering investigations into clean Threads (`/thread/new`, `/thread/{threadSlug}/stream-chat`).

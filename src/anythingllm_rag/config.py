@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
+import httpx
 from dotenv import dotenv_values
 
 DEFAULT_BASE_URL = "http://127.0.0.1:3001"
@@ -24,6 +25,11 @@ def _validate_base_url(raw: str) -> str:
         raise ConfigError(
             f"Invalid ANYTHINGLLM_BASE_URL={raw!r}. Must be an http:// or https:// URL with host."
         )
+    try:
+        parsed.port  # raises ValueError when not a number or out of range
+        httpx.URL(cleaned)
+    except (ValueError, httpx.InvalidURL) as exc:
+        raise ConfigError(f"Invalid ANYTHINGLLM_BASE_URL={raw!r}: {exc}") from None
     return cleaned
 
 
@@ -32,7 +38,7 @@ class Settings:
     """Validated runtime settings for the AnythingLLM REST/SSE client."""
 
     base_url: str = DEFAULT_BASE_URL
-    api_key: str | None = None
+    api_key: str | None = field(default=None, repr=False)
     workspace_slug: str | None = None
     docs_dir: Path = Path("data/docs")
     timeout_seconds: float = 60.0
@@ -41,6 +47,11 @@ class Settings:
     def __post_init__(self) -> None:
         normalized = _validate_base_url(self.base_url)
         object.__setattr__(self, "base_url", normalized)
+        if self.api_key and not (self.api_key.isascii() and self.api_key.isprintable() and " " not in self.api_key):
+            # Never echo the value: it would otherwise reach an HTTP error message.
+            raise ConfigError(
+                "Invalid ANYTHINGLLM_API_KEY. It must not contain spaces, line breaks or non-ASCII characters."
+            )
         if not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0:
             raise ConfigError(
                 f"Invalid ANYTHINGLLM_TIMEOUT_SECONDS={self.timeout_seconds!r}. Must be finite and > 0."

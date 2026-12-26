@@ -23,7 +23,7 @@ data/docs/*.md (Aurora Robotics Engineering & Safety KB)
 ## 1. Năm kiến thức RAG cốt lõi bạn sẽ nắm vững từ AnythingLLM
 
 1. **Cô lập tri thức theo Workspace (Embedded LanceDB):** Mỗi workspace (`slug`) sở hữu namespace LanceDB riêng, `similarityThreshold`, `topN`, system prompt và lịch sử chat lưu gọn trong thư mục `./storage`.
-2. **Chế độ `query` vs `chat`:** So sánh trực tiếp chế độ RAG chặt (`mode="query"` từ chối khi không tìm thấy chunk vượt ngưỡng) với chế độ hội thoại mở (`mode="chat"`).
+2. **Chế độ `query` vs `chat`:** So sánh trực tiếp chế độ RAG chặt (`mode="query"` từ chối khi không tìm thấy chunk vượt ngưỡng) với chế độ hội thoại mở (`mode="chat"`). Client cũng hỗ trợ `mode="automatic"`, mặc định của AnythingLLM: chạy agent kèm công cụ nếu model hỗ trợ tool calling, nếu không thì hoạt động như `chat`.
 3. **Document Pinning (`update-pin`):** Ghim toàn bộ nội dung tài liệu quan trọng ngắn (như `safety_protocol.md`) thẳng vào cửa sổ prompt để các giới hạn an toàn (`EST-01`, tải trọng `12 kg`) không bao giờ bị rơi mất khi chia chunk.
 4. **Tách bước Upload thư viện & Nhúng vào Workspace:** Upload tài liệu một lần (`/api/v1/document/upload`), rồi gắn hoặc gỡ linh hoạt cho nhiều workspace khác nhau (`/update-embeddings`).
 5. **Debug Vector Search thuần & Thread cô lập:** Kiểm tra trực tiếp điểm `score` / `distance` bằng `/vector-search` không tốn gọi LLM, đồng thời tách các phiên điều tra sự cố thành từng Thread độc lập (`/thread/new`).
