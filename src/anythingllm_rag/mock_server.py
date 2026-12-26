@@ -79,6 +79,12 @@ class _MockAnythingLLMState:
         self.threads: dict[str, dict[str, dict[str, Any]]] = {self.default_slug: {}}
         self.thread_chats: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
+    @staticmethod
+    def _copy_ws(ws: dict[str, Any]) -> dict[str, Any]:
+        copied = dict(ws)
+        copied["documents"] = [dict(d) for d in ws.get("documents") or []]
+        return copied
+
     def create_workspace(self, name: str, chat_mode: str, sim: float | None, top_n: int | None) -> dict[str, Any]:
         with self.lock:
             slug = _slugify(name)
@@ -97,7 +103,7 @@ class _MockAnythingLLMState:
             self.pinned_docs.setdefault(slug, set())
             self.chats.setdefault(slug, {})
             self.threads.setdefault(slug, {})
-            return dict(ws)
+            return self._copy_ws(ws)
 
     def upload(self, filename: str, raw: bytes, add_to_workspaces: list[str]) -> dict[str, Any]:
         text = raw.decode("utf-8", errors="replace").strip()
@@ -111,9 +117,9 @@ class _MockAnythingLLMState:
         }
         with self.lock:
             self.uploaded_docs[location] = doc
-        for slug in add_to_workspaces:
-            if slug in self.workspaces:
-                self.update_embeddings(slug, adds=[location], deletes=[])
+            valid_slugs = [slug for slug in add_to_workspaces if slug in self.workspaces]
+        for slug in valid_slugs:
+            self.update_embeddings(slug, adds=[location], deletes=[])
         return {
             "location": location,
             "title": filename,
@@ -155,7 +161,7 @@ class _MockAnythingLLMState:
                             },
                         }
                     )
-            return dict(ws)
+            return self._copy_ws(ws)
 
     def update_pin(self, slug: str, doc_path: str, pinned: bool) -> bool:
         with self.lock:
@@ -212,9 +218,10 @@ class _MockAnythingLLMState:
         session_id: str | None = None,
         thread_slug: str | None = None,
     ) -> tuple[str, list[dict[str, Any]], str]:
-        ws = self.workspaces.get(slug)
-        top_n = int((ws or {}).get("topN") or 4)
-        threshold = float((ws or {}).get("similarityThreshold") or 0.25)
+        with self.lock:
+            ws = self.workspaces.get(slug)
+            top_n = int((ws or {}).get("topN") or 4)
+            threshold = float((ws or {}).get("similarityThreshold") or 0.25)
         hits = self.vector_search(slug, message, top_n=top_n, score_threshold=threshold)
 
         with self.lock:
@@ -334,10 +341,11 @@ class MockAnythingLLMServer:
                 self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
                 words = reply.split(" ")
+                stream_uuid = str(uuid.uuid4())
                 for idx, word in enumerate(words):
                     piece = word if idx == len(words) - 1 else word + " "
                     frame = {
-                        "id": chat_id,
+                        "uuid": stream_uuid,
                         "type": "textResponseChunk",
                         "textResponse": piece,
                         "sources": [],
@@ -346,8 +354,9 @@ class MockAnythingLLMServer:
                     }
                     self.wfile.write(f"data: {json.dumps(frame, ensure_ascii=False)}\n\n".encode("utf-8"))
                 final = {
-                    "id": chat_id,
-                    "type": "textResponseChunk",
+                    "uuid": stream_uuid,
+                    "chatId": chat_id,
+                    "type": "finalizeResponseStream",
                     "textResponse": "",
                     "sources": sources,
                     "close": True,
@@ -369,7 +378,7 @@ class MockAnythingLLMServer:
                     return
                 if path == "/api/v1/workspaces":
                     with state.lock:
-                        items = [dict(w) for w in state.workspaces.values()]
+                        items = [state._copy_ws(w) for w in state.workspaces.values()]
                     self._send_json(200, {"workspaces": items})
                     return
 
@@ -399,10 +408,11 @@ class MockAnythingLLMServer:
                     slug = unquote(m_ws.group(1))
                     with state.lock:
                         ws = state.workspaces.get(slug)
-                    if ws is None:
+                        copied = state._copy_ws(ws) if ws is not None else None
+                    if copied is None:
                         self._send_json(404, {"message": "Workspace not found"})
                     else:
-                        self._send_json(200, {"workspace": [dict(ws)]})
+                        self._send_json(200, {"workspace": [copied]})
                     return
 
                 self._send_json(404, {"message": f"Unknown endpoint: {path}"})
@@ -415,7 +425,12 @@ class MockAnythingLLMServer:
                     with state.lock:
                         state.threads.get(slug, {}).pop(tslug, None)
                         state.thread_chats.pop((slug, tslug), None)
-                    self._send_json(200, {"success": True})
+                    raw = b"OK"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
                     return
                 self._send_json(404, {"message": f"Unknown endpoint: {path}"})
 

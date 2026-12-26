@@ -89,13 +89,15 @@ def test_file_safety_guards_traversal_symlinks_loops_size_and_mime(tmp_path):
         resolve_safe_file(big, docs, max_bytes=1024)
     big.unlink()
 
-    # Symlink loop raises UnsafePathError cleanly
+    # Symlink loop raises UnsafePathError cleanly in both resolve_safe_file and collect_safe_files
     loop_a = docs / "loop_a.md"
     loop_b = docs / "loop_b.md"
     loop_a.symlink_to(loop_b)
     loop_b.symlink_to(loop_a)
     with pytest.raises(UnsafePathError, match="symlink"):
         resolve_safe_file(loop_a, docs, max_bytes=1024)
+    with pytest.raises(UnsafePathError, match="symlink"):
+        collect_safe_files(docs, max_bytes=1024)
     loop_a.unlink()
     loop_b.unlink()
 

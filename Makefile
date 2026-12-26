@@ -15,7 +15,7 @@ demo-offline:
 	$(PYTHON) -m anythingllm_rag demo-offline
 
 up:
-	mkdir -p storage
+	mkdir -p storage && touch storage/.env
 	docker compose up -d
 
 down:

@@ -140,12 +140,13 @@ def test_ping_auth_workspaces_upload_embed_pin_and_vector_search(tmp_path):
 
 def test_chat_stream_chat_threads_and_sse_error_handling():
     sse_ok = (
-        'data: {"id":"1","type":"textResponseChunk","textResponse":"Max payload is ","sources":[],"close":false,"error":null}\n\n'
-        'data: {"id":"1","type":"textResponseChunk","textResponse":"12 kg.","sources":[],"close":false,"error":null}\n\n'
-        'data: {"id":"1","type":"textResponseChunk","textResponse":"","sources":[{"title":"safety_protocol.md","chunk":"max payload 12 kg","score":0.91}],"close":true,"error":null}\n\n'
+        'data: {"uuid":"u-1","type":"textResponseChunk","textResponse":"Max payload is ","sources":[],"close":false,"error":null}\n\n'
+        'data: {"uuid":"u-1","type":"textResponseChunk","textResponse":"12 kg.","sources":[],"close":false,"error":null}\n\n'
+        'data: {"uuid":"u-1","chatId":42,"type":"finalizeResponseStream","textResponse":"","sources":[{"title":"safety_protocol.md","chunk":"max payload 12 kg","score":0.91}],"close":true,"error":null}\n\n'
     )
     sse_abort = 'data: {"id":"2","type":"abort","textResponse":null,"sources":[],"close":true,"error":"LLM offline"}\n\n'
     sse_truncated = 'data: {"id":"3","type":"textResponseChunk","textResponse":"cut\n\n'
+    sse_unclosed = 'data: {"uuid":"u-4","type":"textResponseChunk","textResponse":"partial","sources":[],"close":false,"error":null}\n\n'
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -169,6 +170,10 @@ def test_chat_stream_chat_threads_and_sse_error_handling():
                 return httpx.Response(200, text=sse_abort, headers={"content-type": "text/event-stream"})
             if body["message"] == "truncated":
                 return httpx.Response(200, text=sse_truncated, headers={"content-type": "text/event-stream"})
+            if body["message"] == "unclosed":
+                return httpx.Response(200, text=sse_unclosed, headers={"content-type": "text/event-stream"})
+            if body["message"] == "html200":
+                return httpx.Response(200, text="<html>Login</html>", headers={"content-type": "text/html"})
             return httpx.Response(200, text=sse_ok, headers={"content-type": "text/event-stream"})
         if path == "/api/v1/workspace/aurora-kb/chats":
             return httpx.Response(
@@ -182,7 +187,8 @@ def test_chat_stream_chat_threads_and_sse_error_handling():
         if path == "/api/v1/workspace/aurora-kb/thread/ops-review/chats":
             return httpx.Response(200, json={"history": [{"role": "user", "content": "Hi"}]})
         if path == "/api/v1/workspace/aurora-kb/thread/ops-review" and request.method == "DELETE":
-            return httpx.Response(200, json={"success": True})
+            # Real AnythingLLM v1.21.0 sends plain-text 200 "OK" (sendStatus(200))
+            return httpx.Response(200, text="OK", headers={"content-type": "text/plain; charset=utf-8"})
         return httpx.Response(404)
 
     with _make_client(handler) as client:
@@ -192,12 +198,17 @@ def test_chat_stream_chat_threads_and_sse_error_handling():
         toks: list[str] = []
         sres = client.stream_chat("aurora-kb", "Payload?", mode="query", on_token=toks.append)
         assert "".join(toks) == "Max payload is 12 kg."
+        assert sres.chat_id == "42"
         assert sres.sources[0].title == "safety_protocol.md"
 
         with pytest.raises(AnythingLLMAPIError, match="LLM offline"):
             client.stream_chat("aurora-kb", "abort")
         with pytest.raises(AnythingLLMAPIError, match="SSE"):
             client.stream_chat("aurora-kb", "truncated")
+        with pytest.raises(AnythingLLMAPIError, match="closed|incomplete|SSE"):
+            client.stream_chat("aurora-kb", "unclosed")
+        with pytest.raises(AnythingLLMAPIError, match="event-stream|SSE"):
+            client.stream_chat("aurora-kb", "html200")
 
         hist = client.get_chats("aurora-kb", api_session_id="s1")
         assert len(hist) == 2
@@ -218,6 +229,8 @@ def test_errors_redact_bearer_and_wrap_html_200_and_validate_inputs():
             return httpx.Response(403, json={"message": f"Invalid Bearer {secret}"})
         if request.url.path == "/api/v1/workspaces":
             return httpx.Response(200, text="<html>Login</html>", headers={"content-type": "text/html"})
+        if request.url.path == "/api/v1/workspace/new":
+            return httpx.Response(200, json=["unexpected-list-error"])
         return httpx.Response(500)
 
     with _make_client(handler, api_key=secret) as client:
@@ -227,6 +240,9 @@ def test_errors_redact_bearer_and_wrap_html_200_and_validate_inputs():
 
         with pytest.raises(AnythingLLMAPIError, match="JSON"):
             client.list_workspaces()
+
+        with pytest.raises(AnythingLLMAPIError):
+            client.create_workspace("Bad")
 
         with pytest.raises(ValueError, match="mode"):
             client.chat("aurora-kb", "hi", mode="invalid")

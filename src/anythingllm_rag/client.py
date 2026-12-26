@@ -179,14 +179,14 @@ class AnythingLLMClient:
             detail=self._redact(detail or response.reason_phrase or "HTTP error"),
         )
 
-    def _request_json(
+    def _request_raw(
         self,
         method: str,
         endpoint: str,
         *,
         authenticated: bool = True,
         **kwargs: Any,
-    ) -> Any:
+    ) -> httpx.Response:
         headers = self._headers(authenticated=authenticated)
         extra_headers = kwargs.pop("headers", None)
         if extra_headers:
@@ -200,6 +200,17 @@ class AnythingLLMClient:
                 detail=self._redact(str(exc)),
             ) from None
         self._raise_for_response(response, endpoint)
+        return response
+
+    def _request_json(
+        self,
+        method: str,
+        endpoint: str,
+        *,
+        authenticated: bool = True,
+        **kwargs: Any,
+    ) -> Any:
+        response = self._request_raw(method, endpoint, authenticated=authenticated, **kwargs)
         try:
             return response.json()
         except ValueError:
@@ -283,10 +294,11 @@ class AnythingLLMClient:
         data = self._request_json("POST", "/api/v1/workspace/new", json=body)
         ws = data.get("workspace") if isinstance(data, dict) else None
         if not isinstance(ws, dict):
+            msg = data.get("message") if isinstance(data, dict) else None
             raise AnythingLLMAPIError(
                 status_code=400,
                 endpoint="/api/v1/workspace/new",
-                detail=str((data or {}).get("message") or "Workspace creation failed"),
+                detail=self._redact(str(msg or "Workspace creation failed")),
             )
         return self._parse_workspace(ws)
 
@@ -328,10 +340,11 @@ class AnythingLLMClient:
                     files={"file": (path.name, fh, mime_type_for(path))},
                 )
             if not isinstance(payload, dict) or not payload.get("success", False):
+                err = payload.get("error") if isinstance(payload, dict) else None
                 raise AnythingLLMAPIError(
                     status_code=500,
                     endpoint="/api/v1/document/upload",
-                    detail=self._redact(str((payload or {}).get("error") or "Upload failed")),
+                    detail=self._redact(str(err or "Upload failed")),
                 )
             for doc in payload.get("documents") or []:
                 if isinstance(doc, dict) and doc.get("location"):
@@ -492,14 +505,18 @@ class AnythingLLMClient:
         sources: list[ChatSource] = []
         chat_id: str | None = None
         data_lines: list[str] = []
+        saw_close = False
 
         def _dispatch(status_code: int) -> None:
-            nonlocal sources, chat_id
+            nonlocal sources, chat_id, saw_close
             if not data_lines:
                 return
             raw_data = "\n".join(data_lines)
             data_lines.clear()
-            if not raw_data or raw_data == "[DONE]":
+            if not raw_data:
+                return
+            if raw_data == "[DONE]":
+                saw_close = True
                 return
             try:
                 chunk = json.loads(raw_data)
@@ -507,12 +524,16 @@ class AnythingLLMClient:
                 raise AnythingLLMAPIError(
                     status_code=status_code,
                     endpoint=endpoint,
-                    detail=self._redact(f"Malformed SSE JSON frame: {raw_data[:120]}"),
+                    detail=f"Malformed SSE JSON frame: {self._redact(raw_data)[:120]}",
                 ) from None
             if not isinstance(chunk, dict):
                 return
-            if chunk.get("id") is not None:
+            if chunk.get("chatId") is not None:
+                chat_id = str(chunk["chatId"])
+            elif chunk.get("id") is not None:
                 chat_id = str(chunk["id"])
+            elif chat_id is None and chunk.get("uuid") is not None:
+                chat_id = str(chunk["uuid"])
             if chunk.get("type") == "abort" or chunk.get("error"):
                 raise AnythingLLMAPIError(
                     status_code=status_code,
@@ -521,6 +542,8 @@ class AnythingLLMClient:
                 )
             if chunk.get("sources"):
                 sources = _parse_sources(chunk.get("sources"))
+            if chunk.get("close") is True or chunk.get("type") == "finalizeResponseStream":
+                saw_close = True
             text_piece = chunk.get("textResponse")
             if text_piece is not None:
                 delta = str(text_piece)
@@ -534,6 +557,14 @@ class AnythingLLMClient:
                 if not resp.is_success:
                     resp.read()
                     self._raise_for_response(resp, endpoint)
+                ctype = resp.headers.get("content-type", "").lower()
+                if "text/event-stream" not in ctype:
+                    resp.read()
+                    raise AnythingLLMAPIError(
+                        status_code=resp.status_code,
+                        endpoint=endpoint,
+                        detail=f"Expected text/event-stream SSE response, got {ctype or 'unknown'}.",
+                    )
                 for raw_line in resp.iter_lines():
                     if raw_line == "":
                         _dispatch(resp.status_code)
@@ -546,6 +577,12 @@ class AnythingLLMClient:
                             val = val[1:]
                         data_lines.append(val)
                 _dispatch(resp.status_code)
+                if not saw_close:
+                    raise AnythingLLMAPIError(
+                        status_code=resp.status_code,
+                        endpoint=endpoint,
+                        detail="Incomplete SSE stream: ended before close signal.",
+                    )
         except httpx.HTTPError as exc:
             raise AnythingLLMAPIError(
                 status_code=0,
@@ -607,10 +644,10 @@ class AnythingLLMClient:
         )
 
     def delete_thread(self, slug: str, thread_slug: str) -> bool:
-        """DELETE /api/v1/workspace/{slug}/thread/{threadSlug} — delete a workspace thread."""
+        """DELETE /api/v1/workspace/{slug}/thread/{threadSlug} — accepts plain-text 200 OK or 204."""
         endpoint = (
             f"/api/v1/workspace/{_enc(slug, 'workspace slug')}"
             f"/thread/{_enc(thread_slug, 'thread slug')}"
         )
-        self._request_json("DELETE", endpoint)
+        self._request_raw("DELETE", endpoint)
         return True

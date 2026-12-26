@@ -71,8 +71,11 @@ make auth
 # Bài 4: Debug vector search trực tiếp không gọi LLM
 .venv/bin/python -m anythingllm_rag search "BMS-410 cell imbalance" --slug aurora-robotics-kb --top-n 3
 
-# Bài 5: Hỏi đáp chế độ `query` chặt (SSE streaming), test từ chối ngoài phạm vi & tạo Thread
+# Bài 5: Hỏi đáp chế độ `query` chặt (SSE streaming), gỡ ghim để test từ chối ngoài phạm vi & tạo Thread
+# Lưu ý: trên AnythingLLM v1.21.0, tài liệu đang ghim luôn được chèn vào ngữ cảnh prompt (vượt qua cổng từ chối ngữ cảnh rỗng),
+# nên hãy gỡ ghim safety_protocol.md trước khi thử câu hỏi ngoài phạm vi.
 .venv/bin/python -m anythingllm_rag ask "What is the max payload and EST-01 response time?" --slug aurora-robotics-kb --mode query --stream
+.venv/bin/python -m anythingllm_rag pin --slug aurora-robotics-kb --doc-path "<doc_path>" --status false
 .venv/bin/python -m anythingllm_rag ask "Who won the 1998 World Cup?" --slug aurora-robotics-kb --mode query
 .venv/bin/python -m anythingllm_rag threads create --slug aurora-robotics-kb --name "OTA Debug"
 ```

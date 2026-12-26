@@ -83,7 +83,7 @@ def collect_safe_files(docs_dir: Path, max_bytes: int) -> list[Path]:
     if not docs_dir.exists() or not docs_dir.is_dir():
         raise FileNotFoundError(f"Documents directory not found: {docs_dir}")
 
-    base_resolved = _safe_resolve(docs_dir)
+    base_resolved = _safe_resolve(docs_dir, strict=True)
     collected: list[Path] = []
     seen_resolved: set[Path] = set()
 
@@ -96,7 +96,15 @@ def collect_safe_files(docs_dir: Path, max_bytes: int) -> list[Path]:
         if entry.suffix.lower() not in ALLOWED_UPLOAD_EXTENSIONS:
             continue
 
-        resolved = _safe_resolve(entry)
+        try:
+            resolved = _safe_resolve(entry, strict=True)
+        except FileNotFoundError:
+            candidate = _safe_resolve(entry, strict=False)
+            if not candidate.is_relative_to(base_resolved):
+                raise UnsafePathError(
+                    f"Path {entry} resolves outside allowed directory {docs_dir}."
+                ) from None
+            continue
         if not resolved.is_relative_to(base_resolved):
             raise UnsafePathError(
                 f"Path {entry} resolves outside allowed directory {docs_dir}."

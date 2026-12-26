@@ -71,8 +71,11 @@ make auth
 # Lab 4: Debug raw LanceDB vector search without calling an LLM
 .venv/bin/python -m anythingllm_rag search "BMS-410 cell imbalance" --slug aurora-robotics-kb --top-n 3
 
-# Lab 5: Compare strict `query` mode (SSE streaming) vs out-of-scope refusal & Threads
+# Lab 5: Compare strict `query` mode (SSE streaming), unpin to test out-of-scope refusal, & Threads
+# Note: in AnythingLLM v1.21.0, pinned docs are always injected into prompt context (bypassing the empty-context refusal gate),
+# so unpin safety_protocol.md before testing strict out-of-scope refusal.
 .venv/bin/python -m anythingllm_rag ask "What is the max payload and EST-01 response time?" --slug aurora-robotics-kb --mode query --stream
+.venv/bin/python -m anythingllm_rag pin --slug aurora-robotics-kb --doc-path "<doc_path>" --status false
 .venv/bin/python -m anythingllm_rag ask "Who won the 1998 World Cup?" --slug aurora-robotics-kb --mode query
 .venv/bin/python -m anythingllm_rag threads create --slug aurora-robotics-kb --name "OTA Debug"
 ```

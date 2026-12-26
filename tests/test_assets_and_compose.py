@@ -22,6 +22,7 @@ def test_docker_compose_is_single_container_pinned_loopback_and_least_privilege(
 
     volumes = [str(v) for v in svc.get("volumes", [])]
     assert any("/app/server/storage" in v for v in volumes)
+    assert any("/app/server/.env" in v for v in volumes)
 
     env = svc.get("environment", {})
     if isinstance(env, list):

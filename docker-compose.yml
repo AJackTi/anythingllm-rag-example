@@ -15,6 +15,7 @@ services:
       DISABLE_TELEMETRY: "true"
     volumes:
       - ./storage:/app/server/storage
+      - ./storage/.env:/app/server/.env
     extra_hosts:
       # Lets AnythingLLM inside Docker reach local Ollama on macOS/Linux via http://host.docker.internal:11434
       - "host.docker.internal:host-gateway"
