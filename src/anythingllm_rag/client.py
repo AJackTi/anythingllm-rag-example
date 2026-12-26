@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 from dataclasses import dataclass, field
@@ -16,7 +17,7 @@ from anythingllm_rag.config import Settings
 from anythingllm_rag.files import mime_type_for, resolve_safe_file
 
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
-_VALID_CHAT_MODES = frozenset({"query", "chat"})
+_VALID_CHAT_MODES = frozenset({"query", "chat", "automatic"})
 _SYNC_MARKER = "anythingllm-rag-example"
 
 
@@ -110,6 +111,25 @@ def _enc(segment: str, label: str = "resource slug") -> str:
     return quote(cleaned, safe="")
 
 
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _newest_first_to_chronological(history: list[Any]) -> list[Any]:
+    """Reverse the order of turns while keeping each user message before its reply."""
+    turns: list[list[Any]] = []
+    for item in history:
+        if not turns or (isinstance(item, dict) and item.get("role") == "user"):
+            turns.append([])
+        turns[-1].append(item)
+    return [item for turn in reversed(turns) for item in turn]
+
+
 def _doc_source(document: dict[str, Any]) -> str:
     """Return `docSource` from a workspace document, whose `metadata` is a JSON string."""
     try:
@@ -158,6 +178,8 @@ class AnythingLLMClient:
             else httpx.Client(
                 base_url=settings.base_url,
                 timeout=httpx.Timeout(settings.timeout_seconds),
+                # A local server is never behind a proxy, so keep the API key out of HTTP_PROXY.
+                trust_env=not _is_loopback(httpx.URL(settings.base_url).host),
             )
         )
 
@@ -301,7 +323,7 @@ class AnythingLLMClient:
         if not cleaned_name:
             raise ValueError("Workspace name must not be empty.")
         if chat_mode not in _VALID_CHAT_MODES:
-            raise ValueError(f"Invalid chat_mode={chat_mode!r}. Expected 'query' or 'chat'.")
+            raise ValueError(f"Invalid chat_mode={chat_mode!r}. Expected 'query', 'chat' or 'automatic'.")
 
         body: dict[str, Any] = {"name": cleaned_name, "chatMode": chat_mode}
         if similarity_threshold is not None:
@@ -521,7 +543,7 @@ class AnythingLLMClient:
         if not message or not message.strip():
             raise ValueError("Message must not be empty.")
         if mode not in _VALID_CHAT_MODES:
-            raise ValueError(f"Invalid chat mode={mode!r}. Expected 'query' or 'chat'.")
+            raise ValueError(f"Invalid chat mode={mode!r}. Expected 'query', 'chat' or 'automatic'.")
         if session_id is not None and not session_id.strip():
             raise ValueError("session_id must not be empty when provided.")
         body: dict[str, Any] = {"message": message.strip(), "mode": mode}
@@ -592,14 +614,18 @@ class AnythingLLMClient:
         headers = self._headers()
         headers["Accept"] = "text/event-stream"
 
-        tokens: list[str] = []
+        answer = ""
         sources: list[ChatSource] = []
         chat_id: str | None = None
         data_lines: list[str] = []
         saw_close = False
 
+        def _emit(delta: str) -> None:
+            if delta and on_token is not None:
+                on_token(delta)
+
         def _dispatch(status_code: int) -> None:
-            nonlocal sources, chat_id, saw_close
+            nonlocal answer, sources, chat_id, saw_close
             if not data_lines:
                 return
             raw_data = "\n".join(data_lines)
@@ -635,13 +661,17 @@ class AnythingLLMClient:
                 sources = _parse_sources(chunk.get("sources"))
             if chunk.get("close") is True or chunk.get("type") == "finalizeResponseStream":
                 saw_close = True
-            text_piece = chunk.get("textResponse")
-            if text_piece is not None:
-                delta = str(text_piece)
-                if delta:
-                    tokens.append(delta)
-                    if on_token is not None:
-                        on_token(delta)
+            text = str(chunk.get("textResponse") or "")
+            if not text:
+                return
+            if chunk.get("type") == "textResponseChunk":
+                answer += text
+                _emit(text)
+            elif text != answer:
+                # Other types carry the whole answer. Agents (`automatic` mode) repeat it
+                # after streaming the chunks, so only emit what has not been shown yet.
+                _emit(text[len(answer):] if text.startswith(answer) else f"\n{text}")
+                answer = text
 
         try:
             with self._client.stream("POST", endpoint, headers=headers, json=body) as resp:
@@ -681,7 +711,7 @@ class AnythingLLMClient:
                 detail=self._redact(str(exc)),
             ) from None
 
-        return ChatResult(text="".join(tokens), sources=sources, chat_id=chat_id)
+        return ChatResult(text=answer, sources=sources, chat_id=chat_id)
 
     def get_chats(
         self,
@@ -691,9 +721,14 @@ class AnythingLLMClient:
         thread_slug: str | None = None,
         limit: int = 100,
     ) -> list[ChatHistoryEntry]:
-        """GET /api/v1/workspace/{slug}[/thread/{threadSlug}]/chats — fetch chat history."""
+        """GET /api/v1/workspace/{slug}[/thread/{threadSlug}]/chats — fetch chat history, oldest first.
+
+        Outside threads, `limit` keeps the most recent turns.
+        """
         if api_session_id is not None and not api_session_id.strip():
             raise ValueError("session_id must not be empty when provided.")
+        if limit <= 0:
+            raise ValueError("limit must be > 0.")
         if thread_slug is not None:
             endpoint = (
                 f"/api/v1/workspace/{_enc(slug, 'workspace slug')}"
@@ -702,12 +737,14 @@ class AnythingLLMClient:
             params = None
         else:
             endpoint = f"/api/v1/workspace/{_enc(slug, 'workspace slug')}/chats"
-            params: dict[str, Any] = {"limit": limit, "orderBy": "asc"}
+            params: dict[str, Any] = {"limit": limit, "orderBy": "desc"}
             if api_session_id is not None:
                 params["apiSessionId"] = api_session_id.strip()
 
         data = self._request_json("GET", endpoint, params=params)
-        history = data.get("history", []) if isinstance(data, dict) else []
+        history = (data.get("history") or []) if isinstance(data, dict) else []
+        if thread_slug is None:
+            history = _newest_first_to_chronological(history)
         return [
             ChatHistoryEntry(
                 role=str(item.get("role") or ""),

@@ -248,3 +248,29 @@ def test_errors_redact_bearer_and_wrap_html_200_and_validate_inputs():
             client.chat("aurora-kb", "hi", mode="invalid")
         with pytest.raises(ValueError, match="session_id"):
             client.get_chats("aurora-kb", api_session_id="   ")
+
+
+def test_agent_stream_does_not_repeat_the_answer():
+    def frames(*chunks):
+        return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+
+    part = lambda text: {"id": "a", "type": "textResponseChunk", "textResponse": text, "close": False}
+    thought = {"id": "a", "type": "agentThought", "thought": "searching", "close": False}
+    final = {"uuid": "a", "type": "finalizeResponseStream", "textResponse": "12 kg.", "close": True, "error": False}
+    whole = {"id": "a", "type": "textResponse", "textResponse": "12 kg.", "close": True}
+    streams = {
+        "chunks": frames(thought, part("12 "), part("kg."), final),
+        "whole": frames(thought, whole, final),
+        "partial": frames(part("12 "), final),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        assert body["mode"] == "automatic"
+        return httpx.Response(200, text=streams[body["message"]], headers={"content-type": "text/event-stream"})
+
+    with _make_client(handler) as client:
+        for name in streams:
+            shown: list[str] = []
+            result = client.stream_chat("kb", name, mode="automatic", on_token=shown.append)
+            assert (result.text, "".join(shown)) == ("12 kg.", "12 kg."), name

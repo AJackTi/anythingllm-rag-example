@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from anythingllm_rag.config import ConfigError, load_settings
+from anythingllm_rag.config import ConfigError, Settings, load_settings
 from anythingllm_rag.files import (
     UnsafePathError,
     collect_safe_files,
@@ -45,6 +45,8 @@ def test_load_settings_defaults_and_non_mutating_dotenv(monkeypatch, tmp_path):
     [
         ("ANYTHINGLLM_BASE_URL", "ftp://127.0.0.1:3001", "ANYTHINGLLM_BASE_URL"),
         ("ANYTHINGLLM_BASE_URL", "not-a-url", "ANYTHINGLLM_BASE_URL"),
+        ("ANYTHINGLLM_BASE_URL", "http://127.0.0.1:abc", "ANYTHINGLLM_BASE_URL"),
+        ("ANYTHINGLLM_BASE_URL", "http://127.0.0.1:99999", "ANYTHINGLLM_BASE_URL"),
         ("ANYTHINGLLM_TIMEOUT_SECONDS", "0", "ANYTHINGLLM_TIMEOUT_SECONDS"),
         ("ANYTHINGLLM_TIMEOUT_SECONDS", "nan", "ANYTHINGLLM_TIMEOUT_SECONDS"),
         ("ANYTHINGLLM_TIMEOUT_SECONDS", "inf", "ANYTHINGLLM_TIMEOUT_SECONDS"),
@@ -55,6 +57,14 @@ def test_load_settings_rejects_invalid_values(monkeypatch, tmp_path, key, value,
     monkeypatch.setenv(key, value)
     with pytest.raises(ConfigError, match=match):
         load_settings(env_file=tmp_path / ".env.missing")
+
+
+def test_api_key_never_appears_in_repr_or_validation_error():
+    assert "secret" not in repr(Settings(api_key="secret-key"))
+    for bad in ("secret key", "secret\nkey", "secret-ké"):
+        with pytest.raises(ConfigError, match="ANYTHINGLLM_API_KEY") as exc_info:
+            Settings(api_key=bad)
+        assert "secret" not in str(exc_info.value)
 
 
 def test_file_safety_guards_traversal_symlinks_loops_size_and_mime(tmp_path):

@@ -454,6 +454,11 @@ class MockAnythingLLMServer:
                     with state.lock:
                         # Without apiSessionId, chats that belong to a session are left out.
                         hist = list(state.chats.get(slug, {}).get(sess, []))
+                    turns = [hist[i : i + 2] for i in range(0, len(hist), 2)]
+                    if qs.get("orderBy", ["asc"])[0] == "desc":
+                        turns.reverse()
+                    limit = int(qs.get("limit", ["100"])[0])
+                    hist = [m for turn in turns[:limit] for m in turn]
                     self._send_json(200, {"history": hist})
                     return
 
