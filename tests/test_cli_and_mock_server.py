@@ -37,7 +37,7 @@ def test_cli_demo_offline_and_subcommands_end_to_end(monkeypatch, tmp_path, caps
     assert "online" in demo_out.lower()
     assert "safety_protocol.md" in demo_out
     assert "EST-01" in demo_out or "12 kg" in demo_out
-    assert "PINNED" in demo_out or "pin" in demo_out.lower()
+    assert "[PINNED context active: safety_protocol.md]" in demo_out
 
     with MockAnythingLLMServer() as srv:
         monkeypatch.setenv("ANYTHINGLLM_BASE_URL", srv.base_url)
@@ -142,6 +142,20 @@ def test_sync_skips_unchanged_replaces_changed_and_keeps_pin(tmp_path):
 
         docs = {d["docpath"]: d["pinned"] for d in client.get_workspace(slug).documents}
         assert docs == {manual: False, first[1].location: False, updated.location: True}
+
+
+def test_sync_keeps_same_named_files_from_different_folders(tmp_path):
+    folders = [tmp_path / "a", tmp_path / "b"]
+    with MockAnythingLLMServer() as srv, _client(srv, tmp_path) as client:
+        slug = srv.default_slug
+        for folder in folders:
+            folder.mkdir()
+            (folder / "README.md").write_text(f"Team {folder.name}", encoding="utf-8")
+            synced = client.sync_files(slug, [folder / "README.md"], base_dir=folder)
+            assert [d.status for d in synced] == ["added"]
+        assert len(client.get_workspace(slug).documents) == 2
+        again = client.sync_files(slug, [folders[0] / "README.md"], base_dir=folders[0])
+        assert [d.status for d in again] == ["unchanged"]
 
 
 def test_cli_embed_reports_failure(monkeypatch, tmp_path, capsys):

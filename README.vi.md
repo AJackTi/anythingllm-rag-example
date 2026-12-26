@@ -2,7 +2,7 @@
 
 # AnythingLLM v1.21.0 Workspace RAG Example (`anythingllm-rag-example`)
 
-> **Dự án #4 / 8 trong lộ trình học thực chiến RAG (mỗi thư viện một repo độc lập):**
+> **Dự án #4 / 9 trong lộ trình học thực chiến RAG (mỗi thư viện một repo độc lập):**
 > Nắm vững mô hình **All-in-One Private Workspace RAG** với **AnythingLLM v1.21.0** — tích hợp sẵn **LanceDB** không cần cài thêm Vector DB ngoài, cô lập tri thức theo **Workspace**, so sánh chế độ **`query` vs `chat`**, **Document Pinning (ghim tài liệu vào ngữ cảnh)**, **Vector Search debug** và **Threads** qua Developer REST/SSE API (`/api/v1/*`). Chạy chỉ bằng **1 container Docker nhẹ (~400–800 MB RAM)** và có sẵn chế độ **chạy offline không cần Docker (`make demo-offline`)**.
 
 ```text
@@ -66,6 +66,7 @@ make auth
 
 # Bài 2: Upload & nhúng toàn bộ 4 tài liệu Aurora Robotics vào LanceDB
 # (chạy lại an toàn: file không đổi được bỏ qua, file đã sửa sẽ thay thế bản cũ)
+# (file được nhận diện theo đường dẫn tuyệt đối của thư mục, nên nếu chuyển thư mục thì chúng sẽ được upload lại thành tài liệu mới)
 .venv/bin/python -m anythingllm_rag upload --slug aurora-robotics-kb --embed
 
 # Bài 3: Ghim safety_protocol.md (thay <doc_path> lấy từ kết quả Bài 2)
@@ -104,7 +105,7 @@ make test
 
 * **Mã nguồn chính thức AnythingLLM:** [Mintplex-Labs/anything-llm](https://github.com/Mintplex-Labs/anything-llm)
 * **Tài liệu & Swagger API:** [AnythingLLM Docs](https://docs.anythingllm.com/) *(xem Swagger trực tiếp tại `http://127.0.0.1:3001/api/docs`)*
-* **Dự án trước (#3/8):** [flowise-rag-example](https://github.com/AJackTi/flowise-rag-example) · **Tiếp theo (#5/8):** [pathway-rag-example](https://github.com/AJackTi/pathway-rag-example)
+* **Dự án trước (#3/9):** [flowise-rag-example](https://github.com/AJackTi/flowise-rag-example) · **Tiếp theo (#5/9):** [pathway-rag-example](https://github.com/AJackTi/pathway-rag-example)
 
 ---
 
