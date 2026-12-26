@@ -11,7 +11,7 @@ setup:
 
 # Refresh requirements.lock after changing dependencies in pyproject.toml (needs uv)
 lock:
-	uv pip compile pyproject.toml --extra dev --universal --generate-hashes --upgrade -o requirements.lock
+	uv pip compile pyproject.toml --extra dev --universal --python-version 3.11 --generate-hashes --upgrade -o requirements.lock
 
 test:
 	$(PYTEST) -v

@@ -302,3 +302,22 @@ def test_empty_and_null_responses_are_handled():
             client.create_workspace("kb", similarity_threshold=float("nan"))
         with pytest.raises(ValueError, match="top_n"):
             client.create_workspace("kb", top_n=0)
+
+
+@pytest.mark.parametrize("char", ["\u2028", "\u0085"])
+def test_sse_keeps_unicode_line_separators_inside_json(char):
+    payload = "".join(
+        f"data: {json.dumps(frame, ensure_ascii=False)}\n\n"
+        for frame in (
+            {"type": "textResponseChunk", "textResponse": f"a{char}b"},
+            {"type": "finalizeResponseStream", "close": True},
+        )
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # One byte per network chunk also covers a CRLF split across two chunks.
+        chunks = (bytes([b]) for b in payload.replace("\n", "\r\n").encode())
+        return httpx.Response(200, content=chunks, headers={"content-type": "text/event-stream"})
+
+    with _make_client(handler) as client:
+        assert client.stream_chat("kb", "q").text == f"a{char}b"

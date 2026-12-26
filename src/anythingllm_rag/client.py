@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import json
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -17,6 +18,7 @@ from anythingllm_rag.config import Settings
 from anythingllm_rag.files import mime_type_for, resolve_safe_file
 
 _BEARER_RE = re.compile(r"Bearer\s+\S+", re.IGNORECASE)
+_SSE_EOL_RE = re.compile(r"\r\n|\n|\r")
 _VALID_CHAT_MODES = frozenset({"query", "chat", "automatic"})
 _SYNC_MARKER = "anythingllm-rag-example"
 
@@ -172,6 +174,24 @@ def _parse_sources(raw: Any) -> list[ChatSource]:
             )
         )
     return out
+
+
+def _iter_sse_lines(response: httpx.Response) -> Iterator[str]:
+    """Yield lines split only on CRLF, LF or CR, as SSE requires.
+
+    `httpx.Response.iter_lines` also splits on characters such as U+2028, which may
+    appear unescaped inside a JSON string.
+    """
+    buffer = ""
+    for text in response.iter_text():
+        buffer += text
+        # A trailing CR may be the first half of a CRLF, so keep it for the next chunk.
+        end = len(buffer) - buffer.endswith("\r")
+        *lines, rest = _SSE_EOL_RE.split(buffer[:end])
+        buffer = rest + buffer[end:]
+        yield from lines
+    if buffer:
+        yield from _SSE_EOL_RE.split(buffer)
 
 
 class AnythingLLMClient:
@@ -463,13 +483,17 @@ class AnythingLLMClient:
     ) -> list[SyncedDocument]:
         """Upload and embed files into a workspace without duplicating earlier syncs.
 
-        Each upload records its relative path and content hash in `docSource`. Files
+        Each upload records its folder, relative path and content hash in `docSource`, so
+        folders with same-named files can share a workspace. The folder is identified by
+        its absolute path: syncing it from a new location adds its files again. Files
         already embedded with the same hash are skipped, and changed files replace the
         previous version (keeping its pin). Documents added any other way are not touched.
         """
         if not file_paths:
             raise ValueError("file_paths must contain at least one file.")
         base = (base_dir if base_dir is not None else self.settings.docs_dir).resolve()
+        # Hashed so the local path is not sent to the server.
+        folder = hashlib.sha256(str(base).encode()).hexdigest()[:12]
         existing = [d for d in self.get_workspace(slug).documents if isinstance(d, dict)]
         safe_paths = dict.fromkeys(
             resolve_safe_file(p, base, max_bytes=self.settings.max_upload_bytes)
@@ -478,7 +502,7 @@ class AnythingLLMClient:
 
         synced: list[SyncedDocument] = []
         for path in safe_paths:
-            prefix = f"{_SYNC_MARKER}:{path.relative_to(base).as_posix()}#sha256="
+            prefix = f"{_SYNC_MARKER}:{folder}/{path.relative_to(base).as_posix()}#sha256="
             marker = prefix + hashlib.sha256(path.read_bytes()).hexdigest()
             previous = [d for d in existing if _doc_source(d).startswith(prefix)]
             current = next((d for d in previous if _doc_source(d) == marker), None)
@@ -706,7 +730,7 @@ class AnythingLLMClient:
                         endpoint=endpoint,
                         detail=f"Expected text/event-stream SSE response, got {ctype or 'unknown'}.",
                     )
-                for raw_line in resp.iter_lines():
+                for raw_line in _iter_sse_lines(resp):
                     if raw_line == "":
                         _dispatch(resp.status_code)
                         continue

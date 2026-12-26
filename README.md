@@ -2,7 +2,7 @@
 
 # AnythingLLM v1.21.0 Workspace RAG Example (`anythingllm-rag-example`)
 
-> **Project #4 / 8 in the hands-on RAG Mastery Series (one standalone repo per framework):**
+> **Project #4 / 9 in the hands-on RAG Mastery Series (one standalone repo per framework):**
 > Learn **All-in-One Private Workspace RAG** with **AnythingLLM v1.21.0** — embedded **LanceDB** vector storage, **Workspace isolation**, **`query` vs `chat` grounding modes**, **Document Pinning**, **raw vector search debugging**, and **isolated Threads** over the official `/api/v1/*` Developer REST & SSE API. Runs in **1 lightweight Docker container (~400–800 MB RAM)** and ships with an **offline loopback demo (`make demo-offline`)**.
 
 ```text
@@ -66,6 +66,7 @@ make auth
 
 # Lab 2: Upload & embed all 4 Aurora Robotics docs into LanceDB
 # (safe to re-run: unchanged files are skipped and changed files replace the old version)
+# (files are matched by the folder's absolute path, so moving the folder uploads them again as new documents)
 .venv/bin/python -m anythingllm_rag upload --slug aurora-robotics-kb --embed
 
 # Lab 3: Pin safety_protocol.md (replace <doc_path> from Lab 2 output)
@@ -104,7 +105,7 @@ make test
 
 * **Official AnythingLLM Repository:** [Mintplex-Labs/anything-llm](https://github.com/Mintplex-Labs/anything-llm)
 * **Official AnythingLLM Docs & Swagger API:** [AnythingLLM Docs](https://docs.anythingllm.com/) *(live Swagger UI at `http://127.0.0.1:3001/api/docs`)*
-* **Previous (#3/8):** [flowise-rag-example](https://github.com/AJackTi/flowise-rag-example) · **Next (#5/8):** [pathway-rag-example](https://github.com/AJackTi/pathway-rag-example)
+* **Previous (#3/9):** [flowise-rag-example](https://github.com/AJackTi/flowise-rag-example) · **Next (#5/9):** [pathway-rag-example](https://github.com/AJackTi/pathway-rag-example)
 
 ---
 
