@@ -111,7 +111,19 @@ def _enc(segment: str, label: str = "resource slug") -> str:
     return quote(cleaned, safe="")
 
 
-def _is_loopback(host: str) -> bool:
+def _items(data: Any, key: str) -> list[dict[str, Any]]:
+    """Return the objects in `data[key]`, or an empty list when it is missing or null."""
+    value = data.get(key) if isinstance(data, dict) else None
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _check_threshold(name: str, value: float | None) -> None:
+    # AnythingLLM silently replaces or clamps out-of-range values, so reject them here.
+    if value is not None and not 0 <= value <= 1:
+        raise ValueError(f"{name} must be between 0 and 1.")
+
+
+def is_loopback(host: str) -> bool:
     if host == "localhost":
         return True
     try:
@@ -120,11 +132,11 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
-def _newest_first_to_chronological(history: list[Any]) -> list[Any]:
+def _newest_first_to_chronological(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Reverse the order of turns while keeping each user message before its reply."""
-    turns: list[list[Any]] = []
+    turns: list[list[dict[str, Any]]] = []
     for item in history:
-        if not turns or (isinstance(item, dict) and item.get("role") == "user"):
+        if not turns or item.get("role") == "user":
             turns.append([])
         turns[-1].append(item)
     return [item for turn in reversed(turns) for item in turn]
@@ -179,7 +191,7 @@ class AnythingLLMClient:
                 base_url=settings.base_url,
                 timeout=httpx.Timeout(settings.timeout_seconds),
                 # A local server is never behind a proxy, so keep the API key out of HTTP_PROXY.
-                trust_env=not _is_loopback(httpx.URL(settings.base_url).host),
+                trust_env=not is_loopback(httpx.URL(settings.base_url).host),
             )
         )
 
@@ -239,7 +251,7 @@ class AnythingLLMClient:
             raise AnythingLLMAPIError(
                 status_code=0,
                 endpoint=endpoint,
-                detail=self._redact(str(exc)),
+                detail=self._redact(str(exc) or type(exc).__name__),
             ) from None
         self._raise_for_response(response, endpoint)
         return response
@@ -295,8 +307,7 @@ class AnythingLLMClient:
     def list_workspaces(self) -> list[WorkspaceSummary]:
         """GET /api/v1/workspaces — list accessible workspaces."""
         data = self._request_json("GET", "/api/v1/workspaces")
-        items = data.get("workspaces", []) if isinstance(data, dict) else []
-        return [self._parse_workspace(w) for w in items if isinstance(w, dict)]
+        return [self._parse_workspace(w) for w in _items(data, "workspaces")]
 
     def get_workspace(self, slug: str) -> WorkspaceSummary:
         """GET /api/v1/workspace/{slug} — inspect workspace metadata & documents."""
@@ -307,7 +318,7 @@ class AnythingLLMClient:
             return self._parse_workspace(ws[0])
         if isinstance(ws, dict):
             return self._parse_workspace(ws)
-        return WorkspaceSummary(id=0, name="", slug=slug)
+        raise AnythingLLMAPIError(404, endpoint, "Workspace does not exist.")
 
     def create_workspace(
         self,
@@ -324,6 +335,10 @@ class AnythingLLMClient:
             raise ValueError("Workspace name must not be empty.")
         if chat_mode not in _VALID_CHAT_MODES:
             raise ValueError(f"Invalid chat_mode={chat_mode!r}. Expected 'query', 'chat' or 'automatic'.")
+
+        _check_threshold("similarity_threshold", similarity_threshold)
+        if top_n is not None and top_n <= 0:
+            raise ValueError("top_n must be > 0.")
 
         body: dict[str, Any] = {"name": cleaned_name, "chatMode": chat_mode}
         if similarity_threshold is not None:
@@ -352,7 +367,10 @@ class AnythingLLMClient:
         add_to_workspaces: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> list[UploadedDocument]:
-        """POST /api/v1/document/upload — safely upload one file per request with dedup."""
+        """POST /api/v1/document/upload — safely upload one file per request with dedup.
+
+        The server ignores unknown slugs in `add_to_workspaces` as long as one is valid.
+        """
         if not file_paths:
             raise ValueError("file_paths must contain at least one file.")
 
@@ -476,6 +494,10 @@ class AnythingLLMClient:
                 add_to_workspaces=[slug],
                 metadata={"docSource": marker},
             )
+            if not uploaded:
+                raise AnythingLLMAPIError(
+                    200, "/api/v1/document/upload", f"No document was created for {path.name}."
+                )
             if any(d.get("pinned") for d in previous):
                 for doc in uploaded:
                     self.update_pin(slug, doc.location, pinned=True)
@@ -511,17 +533,15 @@ class AnythingLLMClient:
             raise ValueError("Query must not be empty.")
         if top_n <= 0:
             raise ValueError("top_n must be > 0.")
+        _check_threshold("score_threshold", score_threshold)
 
         endpoint = f"/api/v1/workspace/{_enc(slug, 'workspace slug')}/vector-search"
         body: dict[str, Any] = {"query": query.strip(), "topN": top_n}
         if score_threshold is not None:
             body["scoreThreshold"] = score_threshold
         data = self._request_json("POST", endpoint, json=body)
-        results = data.get("results", []) if isinstance(data, dict) else []
         hits: list[VectorHit] = []
-        for item in results:
-            if not isinstance(item, dict):
-                continue
+        for item in _items(data, "results"):
             dist = item.get("distance")
             hits.append(
                 VectorHit(
@@ -708,7 +728,7 @@ class AnythingLLMClient:
             raise AnythingLLMAPIError(
                 status_code=0,
                 endpoint=endpoint,
-                detail=self._redact(str(exc)),
+                detail=self._redact(str(exc) or type(exc).__name__),
             ) from None
 
         return ChatResult(text=answer, sources=sources, chat_id=chat_id)
@@ -742,7 +762,7 @@ class AnythingLLMClient:
                 params["apiSessionId"] = api_session_id.strip()
 
         data = self._request_json("GET", endpoint, params=params)
-        history = (data.get("history") or []) if isinstance(data, dict) else []
+        history = _items(data, "history")
         if thread_slug is None:
             history = _newest_first_to_chronological(history)
         return [
@@ -752,7 +772,6 @@ class AnythingLLMClient:
                 sources=_parse_sources(item.get("sources")),
             )
             for item in history
-            if isinstance(item, dict)
         ]
 
     def create_thread(self, slug: str, *, name: str) -> ThreadSummary:

@@ -198,3 +198,30 @@ def test_loopback_ignores_proxy_and_demo_accepts_custom_docs(monkeypatch, tmp_pa
     (tmp_path / "notes.md").write_text("Hello world", encoding="utf-8")
     assert main(["demo-offline", "--docs-dir", str(tmp_path)]) == 0
     assert "[8/8]" in capsys.readouterr().out
+
+
+def test_cli_strips_escapes_warns_on_plain_http_and_rejects_unused_slug(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("RAG_ENV_FILE", str(tmp_path / ".env.missing"))
+    monkeypatch.setenv("ANYTHINGLLM_API_KEY", "demo-key")
+    with MockAnythingLLMServer() as srv:
+        monkeypatch.setenv("ANYTHINGLLM_BASE_URL", srv.base_url)
+        for extra in ([], ["--stream"]):
+            args = ["ask", "\x1b]0;title\x07hello", "--mode", "chat", "--slug", srv.default_slug]
+            assert main([*args, *extra]) == 0
+            captured = capsys.readouterr()
+            assert "hello" in captured.out and "\x1b" not in captured.out
+            assert captured.err == ""
+
+        assert main(["upload", "--slug", srv.default_slug]) == 1
+        assert "--embed" in capsys.readouterr().err
+
+    monkeypatch.setattr(AnythingLLMClient, "ping", lambda self: True)
+    monkeypatch.setenv("ANYTHINGLLM_BASE_URL", "http://rag.example.com")
+    assert main(["ping"]) == 0
+    assert "unencrypted" in capsys.readouterr().err
+
+    def interrupt(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(AnythingLLMClient, "ping", interrupt)
+    assert main(["ping"]) == 130
