@@ -5,11 +5,31 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
-from anythingllm_rag.client import AnythingLLMAPIError, AnythingLLMClient
+from anythingllm_rag.client import AnythingLLMAPIError, AnythingLLMClient, is_loopback
 from anythingllm_rag.config import ConfigError, Settings, load_settings
 from anythingllm_rag.files import UnsafePathError, collect_safe_files, resolve_safe_file
 from anythingllm_rag.mock_server import MockAnythingLLMServer
+
+
+# Control characters except tab and newline. Documents, model output and server errors
+# are untrusted, and escape sequences in them could rewrite the terminal.
+_CONTROL_CHARS = {c: None for c in (*range(32), *range(127, 160)) if c not in (9, 10)}
+
+
+def _print(text: str = "", **kwargs: Any) -> None:
+    print(text.translate(_CONTROL_CHARS), **kwargs)
+
+
+def _warn_if_key_sent_in_clear(settings: Settings) -> None:
+    url = urlparse(settings.base_url)
+    if settings.api_key and url.scheme == "http" and not is_loopback(url.hostname or ""):
+        _print(
+            f"Warning: the API key is sent unencrypted to {url.hostname}. Use https:// outside a trusted network.",
+            file=sys.stderr,
+        )
 
 
 def _preview(text: str, limit: int = 120) -> str:
@@ -107,52 +127,52 @@ def _run_demo_offline(docs_dir: Path, max_upload_bytes: int) -> int:
         with AnythingLLMClient(settings) as client:
             online = client.ping()
             auth = client.check_auth()
-            print(f"[1/8] Ping ({server.base_url}) -> online={online} | Auth scopes={auth.scopes}")
+            _print(f"[1/8] Ping ({server.base_url}) -> online={online} | Auth scopes={auth.scopes}")
 
             ws_list = client.list_workspaces()
             slug = ws_list[0].slug
-            print(f"[2/8] Workspaces -> {len(ws_list)} workspace(s): {slug} (mode={ws_list[0].chat_mode})")
+            _print(f"[2/8] Workspaces -> {len(ws_list)} workspace(s): {slug} (mode={ws_list[0].chat_mode})")
 
             uploaded = client.upload_files(files, base_dir=docs_dir)
             locations = [u.location for u in uploaded]
             client.update_embeddings(slug, adds=locations)
-            print(f"[3/8] Uploaded & Embedded {len(uploaded)} doc(s) -> {[u.title for u in uploaded]}")
+            _print(f"[3/8] Uploaded & Embedded {len(uploaded)} doc(s) -> {[u.title for u in uploaded]}")
 
             safety_loc = next(
                 (u.location for u in uploaded if "safety_protocol.md" in u.title), locations[0]
             )
             pin_msg = client.update_pin(slug, safety_loc, pinned=True)
-            print(f"[4/8] Document Pinning -> {safety_loc} ({pin_msg})")
+            _print(f"[4/8] Document Pinning -> {safety_loc} ({pin_msg})")
 
             hits = client.vector_search(slug, "BMS-410 cell imbalance battery", top_n=3, score_threshold=0.2)
-            print(f"[5/8] Raw Vector Search -> {len(hits)} hit(s):")
+            _print(f"[5/8] Raw Vector Search -> {len(hits)} hit(s):")
             for h in hits[:2]:
-                print(f"      - {h.metadata.get('title', 'unknown')} (score={h.score:.2f}): {_preview(h.text, 95)}")
+                _print(f"      - {h.metadata.get('title', 'unknown')} (score={h.score:.2f}): {_preview(h.text, 95)}")
 
-            print("[6/8] Strict Query Mode (SSE Streaming) ->")
-            print("      Answer: ", end="", flush=True)
+            _print("[6/8] Strict Query Mode (SSE Streaming) ->")
+            _print("      Answer: ", end="", flush=True)
             res = client.stream_chat(
                 slug,
                 "What is the EST-01 E-STOP response time and maximum payload?",
                 mode="query",
                 session_id="demo-s1",
-                on_token=lambda tok: print(tok, end="", flush=True),
+                on_token=lambda tok: _print(tok, end="", flush=True),
             )
-            print()
+            _print()
             for src in res.sources[:3]:
-                print(f"      Source: {src.title} -> {_preview(src.chunk, 80)}")
+                _print(f"      Source: {src.title} -> {_preview(src.chunk, 80)}")
 
             # Pinned docs and sources from earlier chats in a session both count as context,
             # so strict refusal needs the doc unpinned and a session with no history.
             client.update_pin(slug, safety_loc, pinned=False)
             refusal = client.chat(slug, "Who won the 1998 FIFA World Cup?", mode="query", session_id="demo-s2")
-            print(f"[7/8] Out-of-Scope Strict Query Refusal (unpinned, new session) -> {refusal.text}")
+            _print(f"[7/8] Out-of-Scope Strict Query Refusal (unpinned, new session) -> {refusal.text}")
 
             thread = client.create_thread(slug, name="OTA Rollback Thread")
             t_res = client.chat(slug, "How do I fix BOOT-204?", mode="query", thread_slug=thread.slug)
             t_hist = client.get_chats(slug, thread_slug=thread.slug)
             client.delete_thread(slug, thread.slug)
-            print(f"[8/8] Isolated Thread '{thread.slug}' -> {len(t_hist)} message(s), answer={_preview(t_res.text, 85)}")
+            _print(f"[8/8] Isolated Thread '{thread.slug}' -> {len(t_hist)} message(s), answer={_preview(t_res.text, 85)}")
     return 0
 
 
@@ -165,23 +185,24 @@ def main(argv: list[str] | None = None) -> int:
             docs_dir = args.docs_dir or settings.docs_dir
             return _run_demo_offline(docs_dir, settings.max_upload_bytes)
 
+        _warn_if_key_sent_in_clear(settings)
         with AnythingLLMClient(settings) as client:
             if args.command == "ping":
-                print(f"online={client.ping()}")
+                _print(f"online={client.ping()}")
                 return 0
 
             if args.command == "auth":
                 status = client.check_auth()
-                print(f"authenticated={status.authenticated} scopes={status.scopes}")
+                _print(f"authenticated={status.authenticated} scopes={status.scopes}")
                 return 0
 
             if args.command == "workspaces":
                 if args.slug:
                     ws = client.get_workspace(args.slug)
-                    print(f"{ws.slug} ({ws.name}) | mode={ws.chat_mode} | docs={len(ws.documents)}")
+                    _print(f"{ws.slug} ({ws.name}) | mode={ws.chat_mode} | docs={len(ws.documents)}")
                 else:
                     for ws in client.list_workspaces():
-                        print(f"- {ws.slug} | {ws.name} | mode={ws.chat_mode} | topN={ws.top_n}")
+                        _print(f"- {ws.slug} | {ws.name} | mode={ws.chat_mode} | topN={ws.top_n}")
                 return 0
 
             if args.command == "create-workspace":
@@ -191,10 +212,12 @@ def main(argv: list[str] | None = None) -> int:
                     similarity_threshold=args.similarity_threshold,
                     top_n=args.top_n,
                 )
-                print(f"Created workspace: slug={ws.slug} (id={ws.id}, mode={ws.chat_mode})")
+                _print(f"Created workspace: slug={ws.slug} (id={ws.id}, mode={ws.chat_mode})")
                 return 0
 
             if args.command == "upload":
+                if args.slug and not args.embed:
+                    raise ValueError("--slug needs --embed. Without it, files only go to the shared library.")
                 docs_dir = args.docs_dir or settings.docs_dir
                 if args.file:
                     paths = [resolve_safe_file(p, docs_dir, max_bytes=settings.max_upload_bytes) for p in args.file]
@@ -203,23 +226,23 @@ def main(argv: list[str] | None = None) -> int:
                 if args.embed:
                     slug = _require_slug(args.slug, settings.workspace_slug)
                     for s in client.sync_files(slug, paths, base_dir=docs_dir):
-                        print(f"- {s.title} -> {s.location} ({s.status})")
+                        _print(f"- {s.title} -> {s.location} ({s.status})")
                     return 0
                 docs = client.upload_files(paths, base_dir=docs_dir)
                 for d in docs:
-                    print(f"- {d.title} -> {d.location} (words={d.word_count})")
+                    _print(f"- {d.title} -> {d.location} (words={d.word_count})")
                 return 0
 
             if args.command == "embed":
                 slug = _require_slug(args.slug, settings.workspace_slug)
                 ws = client.update_embeddings(slug, adds=args.add, deletes=args.delete)
-                print(f"Updated embeddings on '{ws.slug}': {len(ws.documents)} document(s).")
+                _print(f"Updated embeddings on '{ws.slug}': {len(ws.documents)} document(s).")
                 return 0
 
             if args.command == "pin":
                 slug = _require_slug(args.slug, settings.workspace_slug)
                 msg = client.update_pin(slug, args.doc_path, pinned=(args.status == "true"))
-                print(msg)
+                _print(msg)
                 return 0
 
             if args.command == "search":
@@ -228,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
                     slug, args.query, top_n=args.top_n, score_threshold=args.threshold
                 )
                 for idx, h in enumerate(hits, start=1):
-                    print(f"[{idx}] {h.metadata.get('title', 'unknown')} (score={h.score:.3f}): {_preview(h.text, 140)}")
+                    _print(f"[{idx}] {h.metadata.get('title', 'unknown')} (score={h.score:.3f}): {_preview(h.text, 140)}")
                 return 0
 
             if args.command == "ask":
@@ -240,9 +263,9 @@ def main(argv: list[str] | None = None) -> int:
                         mode=args.mode,
                         session_id=args.session_id,
                         thread_slug=args.thread_slug,
-                        on_token=lambda tok: print(tok, end="", flush=True),
+                        on_token=lambda tok: _print(tok, end="", flush=True),
                     )
-                    print()
+                    _print()
                 else:
                     res = client.chat(
                         slug,
@@ -251,11 +274,11 @@ def main(argv: list[str] | None = None) -> int:
                         session_id=args.session_id,
                         thread_slug=args.thread_slug,
                     )
-                    print(res.text)
+                    _print(res.text)
                 if res.sources:
-                    print("Sources:")
+                    _print("Sources:")
                     for src in res.sources:
-                        print(f"- {src.title}: {_preview(src.chunk, 100)}")
+                        _print(f"- {src.title}: {_preview(src.chunk, 100)}")
                 return 0
 
             if args.command == "history":
@@ -267,21 +290,24 @@ def main(argv: list[str] | None = None) -> int:
                     limit=args.limit,
                 )
                 for e in entries:
-                    print(f"- [{e.role}] {_preview(e.content, 160)}")
+                    _print(f"- [{e.role}] {_preview(e.content, 160)}")
                 return 0
 
             if args.command == "threads":
                 slug = _require_slug(args.slug, settings.workspace_slug)
                 if args.thread_action == "create":
                     thr = client.create_thread(slug, name=args.name)
-                    print(f"Created thread: {thr.slug} ({thr.name})")
+                    _print(f"Created thread: {thr.slug} ({thr.name})")
                     return 0
                 if args.thread_action == "delete":
                     client.delete_thread(slug, args.thread_slug)
-                    print(f"Deleted thread: {args.thread_slug}")
+                    _print(f"Deleted thread: {args.thread_slug}")
                     return 0
 
     except (ConfigError, UnsafePathError, AnythingLLMAPIError, OSError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        _print(f"Error: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        _print("\nInterrupted.", file=sys.stderr)
+        return 130
     return 0

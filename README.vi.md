@@ -46,7 +46,7 @@ make demo-offline
 
 ### Bước 1: Khởi động AnythingLLM trên loopback `127.0.0.1:3001`
 ```bash
-cp .env.example .env
+cp .env.example .env && chmod 600 .env
 make up
 ```
 Trên Linux, `make up` đổi chủ sở hữu của `./storage` sang UID 1000 (user mà image sử dụng), nên có thể bạn cần `sudo` để sửa hoặc xóa thư mục này.
@@ -105,3 +105,9 @@ make test
 * **Mã nguồn chính thức AnythingLLM:** [Mintplex-Labs/anything-llm](https://github.com/Mintplex-Labs/anything-llm)
 * **Tài liệu & Swagger API:** [AnythingLLM Docs](https://docs.anythingllm.com/) *(xem Swagger trực tiếp tại `http://127.0.0.1:3001/api/docs`)*
 * **Dự án trước (#3/8):** [flowise-rag-example](https://github.com/AJackTi/flowise-rag-example) · **Tiếp theo (#5/8):** [pathway-rag-example](https://github.com/AJackTi/pathway-rag-example)
+
+---
+
+## 6. Giấy phép
+
+MIT © AJackTi. Xem [LICENSE](LICENSE). AnythingLLM là dự án riêng với giấy phép riêng.

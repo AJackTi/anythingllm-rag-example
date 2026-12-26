@@ -46,7 +46,7 @@ make demo-offline
 
 ### Step 1: Start AnythingLLM on Loopback `127.0.0.1:3001`
 ```bash
-cp .env.example .env
+cp .env.example .env && chmod 600 .env
 make up
 ```
 On Linux, `make up` changes the owner of `./storage` to UID 1000, the user the image runs as, so you may need `sudo` to edit or delete it.
@@ -105,3 +105,9 @@ make test
 * **Official AnythingLLM Repository:** [Mintplex-Labs/anything-llm](https://github.com/Mintplex-Labs/anything-llm)
 * **Official AnythingLLM Docs & Swagger API:** [AnythingLLM Docs](https://docs.anythingllm.com/) *(live Swagger UI at `http://127.0.0.1:3001/api/docs`)*
 * **Previous (#3/8):** [flowise-rag-example](https://github.com/AJackTi/flowise-rag-example) · **Next (#5/8):** [pathway-rag-example](https://github.com/AJackTi/pathway-rag-example)
+
+---
+
+## 6. License
+
+MIT © AJackTi. See [LICENSE](LICENSE). AnythingLLM itself is a separate project with its own licence.

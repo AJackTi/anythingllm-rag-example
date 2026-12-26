@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import httpx
 import pytest
@@ -274,3 +273,32 @@ def test_agent_stream_does_not_repeat_the_answer():
             shown: list[str] = []
             result = client.stream_chat("kb", name, mode="automatic", on_token=shown.append)
             assert (result.text, "".join(shown)) == ("12 kg.", "12 kg."), name
+
+
+def test_empty_and_null_responses_are_handled():
+    replies = {
+        "/api/v1/workspace/gone": {"workspace": []},
+        "/api/v1/workspaces": {"workspaces": None},
+        "/api/v1/workspace/kb/vector-search": {"results": None},
+        "/api/v1/workspace/kb/chats": {"history": None},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ping":
+            raise httpx.ReadTimeout("")
+        return httpx.Response(200, json=replies[request.url.path])
+
+    with _make_client(handler) as client:
+        with pytest.raises(AnythingLLMAPIError, match="404.*does not exist"):
+            client.get_workspace("gone")
+        assert client.list_workspaces() == []
+        assert client.vector_search("kb", "q") == []
+        assert client.get_chats("kb") == []
+        with pytest.raises(AnythingLLMAPIError, match="ReadTimeout"):
+            client.ping()
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            client.vector_search("kb", "q", score_threshold=7)
+        with pytest.raises(ValueError, match="between 0 and 1"):
+            client.create_workspace("kb", similarity_threshold=float("nan"))
+        with pytest.raises(ValueError, match="top_n"):
+            client.create_workspace("kb", top_n=0)
